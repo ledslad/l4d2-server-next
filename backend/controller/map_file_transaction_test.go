@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"l4d2-manager-next/consts"
 	"l4d2-manager-next/logic"
 	"net/http"
@@ -21,11 +22,14 @@ func TestClearRemovesVPKAndWorkshopMeta(t *testing.T) {
 		if err := os.WriteFile(vpkPath, []byte("map"), 0644); err != nil {
 			t.Fatal(err)
 		}
+		if name == "two.vpk" {
+			continue
+		}
 		if err := os.WriteFile(logic.MapMetaPath(vpkPath), []byte(`{"workshop_id":"123734884"}`), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(consts.MapListFilePath, []byte("one.vpk\ntwo.vpk\n"), 0644); err != nil {
+	if err := os.WriteFile(consts.MapListFilePath, []byte("one.vpk\ntwo.vpk\nmissing.vpk\none.vpk\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	c, recorder := newFormTestContext("/clear", nil)
@@ -41,6 +45,34 @@ func TestClearRemovesVPKAndWorkshopMeta(t *testing.T) {
 	data, err := os.ReadFile(consts.MapListFilePath)
 	if err != nil || len(data) != 0 {
 		t.Fatalf("maplist = %q, err = %v", string(data), err)
+	}
+	records, err := filepath.Glob(filepath.Join(addonsPath, "deleted-vpk-meta", "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("expected one deletion per removed VPK, got %v", records)
+	}
+	want := map[string]string{"one": "123734884", "two": ""}
+	for _, path := range records {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record struct {
+			ID         string `json:"id"`
+			WorkshopID string `json:"workshop_id"`
+			Status     string `json:"status"`
+		}
+		if err := json.Unmarshal(data, &record); err != nil {
+			t.Fatal(err)
+		}
+		id := record.ID
+		workshopID, ok := want[id]
+		if !ok || record.WorkshopID != workshopID || record.Status != "removed" {
+			t.Fatalf("unexpected deletion record: %+v", record)
+		}
+		delete(want, id)
 	}
 }
 
