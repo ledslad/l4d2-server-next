@@ -20,7 +20,7 @@
   import MapWorkshopInfo from '../components/MapWorkshopInfo.vue';
   import { getWorkshopPreviewURL, getWorkshopSteamURL } from '../utils/mapWorkshop';
   import MapDownloadPanel from '../components/MapDownloadPanel.vue';
-  import MapSyncAllowlist from '../components/MapSyncAllowlist.vue';
+  import MapSyncProtection from '../components/MapSyncProtection.vue';
   import { useCurrentMapProgress } from '../utils/useCurrentMapProgress';
   import { message, Modal } from 'ant-design-vue';
   import type { TablePaginationConfig } from 'ant-design-vue';
@@ -883,8 +883,8 @@
       <a-tab-pane key="download" tab="下载任务">
         <MapDownloadPanel :active="activeTab === 'download'" />
       </a-tab-pane>
-      <a-tab-pane v-if="isAdmin" key="sync-allowlist" tab="同步白名单">
-        <MapSyncAllowlist />
+      <a-tab-pane v-if="isAdmin" key="sync-allowlist" tab="同步保护">
+        <MapSyncProtection />
       </a-tab-pane>
     </a-tabs>
   </div>

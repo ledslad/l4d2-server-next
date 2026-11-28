@@ -3,6 +3,7 @@ package logic
 import (
 	"errors"
 	"maps"
+	"slices"
 )
 
 var ErrMapSyncPolicyChanged = errors.New("同步白名单已被修改，请刷新后重试")
@@ -11,6 +12,36 @@ type MapSyncPolicy struct {
 	Enabled  bool              `json:"enabled"`
 	Entries  map[string]string `json:"entries"`
 	Revision uint64            `json:"revision"`
+}
+
+type MapSyncProtection struct {
+	Rules    []string `json:"rules"`
+	Revision uint64   `json:"revision"`
+}
+
+func GetMapSyncProtection() MapSyncProtection {
+	managerConfigMutex.RLock()
+	defer managerConfigMutex.RUnlock()
+	protection := managerConfig.MapSyncProtection
+	protection.Rules = append([]string{}, protection.Rules...)
+	return protection
+}
+
+func SetMapSyncProtection(protection MapSyncProtection) (MapSyncProtection, error) {
+	managerConfigMutex.Lock()
+	defer managerConfigMutex.Unlock()
+	previous := managerConfig.MapSyncProtection
+	if protection.Revision != previous.Revision {
+		return MapSyncProtection{}, ErrMapSyncPolicyChanged
+	}
+	protection.Revision++
+	protection.Rules = slices.Clone(protection.Rules)
+	managerConfig.MapSyncProtection = protection
+	if err := saveManagerConfig(); err != nil {
+		managerConfig.MapSyncProtection = previous
+		return MapSyncProtection{}, err
+	}
+	return protection, nil
 }
 
 func GetMapSyncPolicy() MapSyncPolicy {

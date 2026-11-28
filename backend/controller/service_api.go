@@ -356,7 +356,7 @@ func servicePublicMapItem(info map[string]any) map[string]any {
 	}
 }
 
-func servicePublicSnapshot(policy logic.MapSyncPolicy) (map[string]any, error) {
+func servicePublicSnapshot(policy logic.MapSyncPolicy, protection logic.MapSyncProtection) (map[string]any, error) {
 	var maps []map[string]any
 	var err error
 	if policy.Enabled {
@@ -385,6 +385,9 @@ func servicePublicSnapshot(policy logic.MapSyncPolicy) (map[string]any, error) {
 		publicMaps = append(publicMaps, servicePublicMapItem(item))
 	}
 	content := map[string]any{"maps": publicMaps, "deleted": publicDeleted, "allowlist_enabled": policy.Enabled}
+	if len(protection.Rules) > 0 {
+		content["protection_rules"] = protection.Rules
+	}
 	if policy.Enabled {
 		content["allowlist_revision"] = policy.Revision
 	}
@@ -395,6 +398,7 @@ func servicePublicSnapshot(policy logic.MapSyncPolicy) (map[string]any, error) {
 		"maps":              publicMaps,
 		"deleted":           publicDeleted,
 		"allowlist_enabled": policy.Enabled,
+		"protection_rules":  protection.Rules,
 	}, nil
 }
 
@@ -482,11 +486,16 @@ func ServiceDeletedMaps(c *gin.Context) {
 func publicMapSnapshotForRequest(c *gin.Context) (map[string]any, bool) {
 	c.Header("Cache-Control", "no-store")
 	policy := logic.GetMapSyncPolicy()
+	protection := logic.GetMapSyncProtection()
+	if len(protection.Rules) > 0 && c.Query("sync_protection") != mapSyncProtectionVersion {
+		c.JSON(http.StatusUpgradeRequired, gin.H{"detail": "此服务器已启用同步保护，请更新 LytVPK 后重试"})
+		return nil, false
+	}
 	if policy.Enabled && c.Query("sync_mode") != mapSyncAllowlistVersion {
 		c.JSON(http.StatusUpgradeRequired, gin.H{"detail": "此服务器已启用同步白名单，请更新 LytVPK 后重试"})
 		return nil, false
 	}
-	snapshot, err := servicePublicSnapshot(policy)
+	snapshot, err := servicePublicSnapshot(policy, protection)
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"detail": "map manifest is temporarily unavailable"})
 		return nil, false
@@ -499,7 +508,10 @@ func ServicePublicMaps(c *gin.Context) {
 	if !ok {
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"snapshot_id": snapshot["snapshot_id"], "generated_at": snapshot["generated_at"], "complete": true, "maps": snapshot["maps"], "allowlist_enabled": snapshot["allowlist_enabled"]})
+	c.JSON(http.StatusOK, gin.H{
+		"snapshot_id": snapshot["snapshot_id"], "generated_at": snapshot["generated_at"], "complete": true,
+		"maps": snapshot["maps"], "allowlist_enabled": snapshot["allowlist_enabled"], "protection_rules": snapshot["protection_rules"],
+	})
 }
 
 func ServicePublicDeletedMaps(c *gin.Context) {

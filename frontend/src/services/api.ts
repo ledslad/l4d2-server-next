@@ -552,6 +552,16 @@ export interface MapSyncCandidate {
   entry_id: string;
 }
 
+export interface MapSyncProtection {
+  rules: string[];
+  revision: number;
+}
+
+export interface MapSyncProtectionCandidate {
+  value: string;
+  matches: MapSyncCandidate[];
+}
+
 export interface MapImportPolicy {
   reject_missing_dictionary: boolean;
   reject_global_scripts: boolean;
@@ -2311,6 +2321,24 @@ class ApiService {
 
   async getMapSyncPolicy(): Promise<{ policy: MapSyncPolicy; candidates: MapSyncCandidate[] }> {
     const response = await this.post('/maps/sync-allowlist');
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async getMapSyncProtection(): Promise<{ protection: MapSyncProtection; approval: MapSyncPolicy }> {
+    const response = await this.post('/maps/sync-protection');
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async previewMapSyncProtection(input: string): Promise<MapSyncProtectionCandidate[]> {
+    const response = await this.postJson('/maps/sync-protection/preview', { input });
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async setMapSyncProtection(protection: MapSyncProtection): Promise<MapSyncProtection> {
+    const response = await this.postJson('/maps/sync-protection/update', protection);
     if (!response.ok) throw new Error(await this.readErrorMessage(response));
     return response.json();
   }

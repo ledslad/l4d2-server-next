@@ -45,7 +45,7 @@ func TestClearRemovesVPKAndWorkshopMeta(t *testing.T) {
 	if err != nil || len(data) != 0 {
 		t.Fatalf("maplist = %q, err = %v", string(data), err)
 	}
-	snapshot, err := servicePublicSnapshot(logic.MapSyncPolicy{})
+	snapshot, err := servicePublicSnapshot(logic.MapSyncPolicy{}, logic.MapSyncProtection{})
 	if err != nil {
 		t.Fatal(err)
 	}
