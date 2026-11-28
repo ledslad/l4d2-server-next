@@ -102,3 +102,26 @@ func TestOrdinaryDownloadsKeepCallerFilename(t *testing.T) {
 		t.Fatalf("ordinary filename = %q", got)
 	}
 }
+
+func TestMislabelledJPEGDownloadIsNotInstalledAsVPK(t *testing.T) {
+	setupDownloadConfigControllerTest(t)
+	_, addonsPath := setupRemoveTestPaths(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Write([]byte{0xff, 0xd8, 0xff, 0xe0, 0x0, 0x10})
+	}))
+	defer server.Close()
+	task := newDownloadTask(server.URL, "picture.vpk", "", nil, make(chan struct{}, 1))
+	t.Cleanup(task.Cancel)
+	select {
+	case <-task.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download did not finish")
+	}
+	if task.GetStatus() != DOWNLOAD_STATUS_FAILED || task.GetMessage() != "下载文件是图片，请检查工坊 ID 或下载链接" {
+		t.Fatalf("unexpected result: %d %q", task.GetStatus(), task.GetMessage())
+	}
+	if _, err := os.Stat(filepath.Join(addonsPath, "picture.vpk")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected installed file: %v", err)
+	}
+}

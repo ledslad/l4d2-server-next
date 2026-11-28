@@ -177,6 +177,7 @@ func normalizeWorkshopItems(items []WorkshopDownloadItem) []WorkshopDownloadItem
 		if score == 0 {
 			continue
 		}
+		item.Title = strings.TrimSpace(item.Title)
 
 		if _, exists := bestByID[id]; !exists {
 			order = append(order, id)
@@ -192,13 +193,24 @@ func normalizeWorkshopItems(items []WorkshopDownloadItem) []WorkshopDownloadItem
 	}
 
 	for _, id := range order {
-		result = append(result, bestByID[id])
+		item := bestByID[id]
+		if item.Title == "" && IsSupportedDownloadFilename(item.Filename) {
+			title := strings.TrimSuffix(item.Filename, filepath.Ext(item.Filename))
+			if title != id {
+				item.Title = title
+			}
+		}
+		result = append(result, item)
 	}
 
 	return result
 }
 
 func isValidWorkshopDownloadItem(item WorkshopDownloadItem) bool {
+	filename := cleanWorkshopFilename(item.Filename)
+	if ext := filepath.Ext(filename); ext != "" && !IsSupportedDownloadFilename(filename) {
+		return false
+	}
 	return item.Result == 1 &&
 		strings.TrimSpace(item.PublishedFileID) != "" &&
 		strings.TrimSpace(item.FileURL) != ""

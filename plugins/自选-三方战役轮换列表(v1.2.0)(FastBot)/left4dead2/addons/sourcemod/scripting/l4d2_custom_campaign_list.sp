@@ -5,7 +5,7 @@
 #include <sdktools>
 #include <l4d2_source_keyvalues>
 
-#define PLUGIN_VERSION "1.2.0"
+#define PLUGIN_VERSION "1.3.2"
 #define DATA_FILE "data/l4d2_custom_campaign_list.cfg"
 #define CONFIG_FILE "l4d2_custom_campaign_list"
 #define MENU_TIME 30
@@ -38,6 +38,7 @@ bool g_bHasCurrentCampaign;
 bool g_bCurrentCompleted;
 bool g_bDraftRegenerated;
 bool g_bLegacyState;
+bool g_bAttachedDuringMap;
 int g_iEditor;
 int g_iMapReadyAttempts;
 int g_iMapGeneration;
@@ -54,6 +55,8 @@ char g_sResumeMap[64];
 native bool MC_SetNextMap(const char[] map);
 native void MC_ClearNextMap();
 
+#include "clist_history_queue.inc"
+
 public Plugin myinfo =
 {
 	name = "L4D2 Custom Campaign List",
@@ -65,6 +68,7 @@ public Plugin myinfo =
 
 public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int errMax)
 {
+	g_bAttachedDuringMap = late;
 	MarkNativeAsOptional("MC_SetNextMap");
 	MarkNativeAsOptional("MC_ClearNextMap");
 	RegPluginLibrary("l4d2_custom_campaign_list");
@@ -76,6 +80,8 @@ public void OnLibraryAdded(const char[] name)
 	if (strcmp(name, "map_changer") == 0)
 	{
 		g_bMapChanger = true;
+		if (g_bAttachedDuringMap)
+			return;
 		if (g_bPaused)
 			ClearMapChangerNextMap();
 		else if (g_Queue != null && g_bActive)
@@ -120,12 +126,19 @@ public void OnPluginStart()
 
 	RegAdminCmd("sm_clist", Command_CList, ADMFLAG_CHANGEMAP,
 		"生成、查看并管理三方战役轮换列表");
+	RegAdminCmd("sm_clist_queue", Command_QueueProtocol, ADMFLAG_CHANGEMAP);
 	HookEvent("finale_win", Event_CurrentCampaignCompleted, EventHookMode_PostNoCopy);
 	HookEvent("finale_vehicle_leaving", Event_CurrentCampaignCompleted, EventHookMode_PostNoCopy);
+	HookEvent("map_transition", Event_ProgressChapterCompleted, EventHookMode_PostNoCopy);
+	HookEvent("player_left_start_area", Event_ProgressStarted, EventHookMode_Post);
+	HookEvent("player_left_safe_area", Event_ProgressStarted, EventHookMode_Post);
+	HookEvent("player_hurt", Event_ProgressActivity, EventHookMode_Post);
+	HookEvent("mission_lost", Event_ProgressWipe, EventHookMode_PostNoCopy);
 
+	OpenProgress();
 	LoadQueue();
 	g_bServerEmpty = false;
-	if (g_bPaused)
+	if (g_bPaused && !g_bAttachedDuringMap)
 		ClearMapChangerNextMap();
 	g_iMapGeneration = 1;
 	CreateTimer(1.0, Timer_MapReady, g_iMapGeneration);
@@ -149,11 +162,16 @@ public void OnMapStart()
 	g_sCurrentTitle[0] = '\0';
 	g_sCurrentFirstMap[0] = '\0';
 	g_bCurrentCustom = false;
-	if (g_bPaused)
+	if (g_bPaused && !g_bAttachedDuringMap)
 		ClearMapChangerNextMap();
 	CreateTimer(1.0, Timer_MapReady, g_iMapGeneration);
 	ScheduleServerPopulationUpdate(g_cvEmptyConfirmDelay.FloatValue);
 	RestartAdvertTimer();
+}
+
+public void OnMapEnd()
+{
+	g_bAttachedDuringMap = false;
 }
 
 public void OnClientDisconnect(int client)
@@ -194,6 +212,25 @@ public Action Timer_MapReady(Handle timer, any generation)
 		return Plugin_Stop;
 	g_iMapReadyAttempts++;
 	RefreshCurrentCampaign();
+	RefreshProgressMap();
+	if (g_bAttachedDuringMap)
+	{
+		if (g_sCurrentMission[0] == '\0' && g_iMapReadyAttempts < 10)
+			CreateTimer(1.0, Timer_MapReady, g_iMapGeneration);
+		else
+		{
+			g_ResumeProgress = true;
+			for (int client = 1; client <= MaxClients; client++)
+			{
+				if (IsClientInGame(client) && !IsFakeClient(client) && GetClientTeam(client) == 2)
+				{
+					EnsureProgressEntry();
+					break;
+				}
+			}
+		}
+		return Plugin_Stop;
+	}
 	ConsumeResumePoint();
 	UpdateCurrentCampaignProgress();
 	if (g_bActive && !g_bPaused)
@@ -221,6 +258,7 @@ public Action Timer_UpdateServerEmpty(Handle timer, any generation)
 	g_bServerEmpty = empty;
 	if (empty)
 	{
+		StopProgress("interrupted", "empty");
 		PauseRotationForEmptyServer();
 	}
 	else if (g_bPaused)
@@ -359,6 +397,7 @@ void PauseRotationForEmptyServer()
 
 void ResumeRotation(int client)
 {
+	g_ResumeProgress = true;
 	char currentMap[64];
 	GetCurrentMap(currentMap, sizeof currentMap);
 	NormalizeMapName(currentMap, sizeof currentMap);
@@ -652,6 +691,7 @@ void ExecuteCampaignSwitch(int client, int index)
 
 	if (g_bHasCurrentCampaign)
 	{
+		StopProgress("interrupted", "map_change");
 		g_bCurrentCompleted = true;
 		SaveQueue();
 	}
@@ -783,7 +823,10 @@ void ExecuteImmediateSwitch(int client)
 	g_bPaused = false;
 	ClearResumePoint();
 	if (g_bHasCurrentCampaign)
+	{
+		StopProgress("skipped", "admin");
 		g_bCurrentCompleted = true;
+	}
 	SaveQueue();
 	PrintToChatAll("\x04[轮换]\x01 管理员选择立即切换到：\x05%s\x01。", next.title);
 	ServerCommand("changelevel \"%s\"", next.firstMap);
@@ -889,6 +932,7 @@ void UpdateCurrentCampaignProgress()
 		g_bHasCurrentCampaign = true;
 		g_bCurrentCompleted = false;
 		g_Queue.Erase(index);
+		g_QueueArmed = false;
 		if (g_Queue.Length == 0)
 			g_bActive = false;
 		SaveQueue();
@@ -963,6 +1007,7 @@ void HandleMapOutsideTrackedCampaign()
 
 void Event_CurrentCampaignCompleted(Event event, const char[] name, bool dontBroadcast)
 {
+	CompleteProgress(true);
 	if (!g_bHasCurrentCampaign || g_bCurrentCompleted)
 		return;
 
@@ -1250,6 +1295,8 @@ void LoadQueue()
 	g_bHasList = kv.GetNum("has_list", 0) != 0;
 	g_bActive = kv.GetNum("active", 0) != 0;
 	g_bPaused = kv.GetNum("paused", 0) != 0;
+	g_QueueArmed = kv.GetNum("armed", 0) != 0;
+	g_QueueRevision = kv.GetNum("revision", GetTime());
 	g_bLegacyState = kv.GetNum("state_version", 1) < 2;
 	kv.GetString("resume_mission", g_sResumeMission, sizeof g_sResumeMission, "");
 	kv.GetString("resume_title", g_sResumeTitle, sizeof g_sResumeTitle, g_sResumeMission);
@@ -1295,6 +1342,8 @@ void SaveQueue()
 	kv.SetNum("has_list", g_bHasList ? 1 : 0);
 	kv.SetNum("active", g_bActive ? 1 : 0);
 	kv.SetNum("paused", g_bPaused ? 1 : 0);
+	kv.SetNum("armed", g_QueueArmed ? 1 : 0);
+	kv.SetNum("revision", ++g_QueueRevision);
 	kv.SetString("resume_mission", g_sResumeMission);
 	kv.SetString("resume_title", g_sResumeTitle);
 	kv.SetString("resume_map", g_sResumeMap);

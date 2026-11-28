@@ -14,6 +14,7 @@ import (
 var DB *gorm.DB
 var PlayerStatsDB *gorm.DB
 var AuditDB *gorm.DB
+var ServiceDB *gorm.DB
 
 func InitDB() {
 	var err error
@@ -90,6 +91,41 @@ func InitAuditDB() {
 	if err = AuditDB.AutoMigrate(&model.AuditLog{}); err != nil {
 		log.Printf("Failed to migrate audit database: %v", err)
 		AuditDB = nil
+	}
+}
+
+// InitServiceDB opens the durable API database used by the former standalone
+// l4d2-service. Keeping the same SQLite path and table names lets Next take
+// over without discarding task history, registry rows, or the delete
+// whitelist. The path is configured through L4D2_SERVICE_DB_PATH and defaults
+// to data/service.sqlite3.
+func InitServiceDB() {
+	if err := consts.EnsureManagerDataPath(); err != nil {
+		log.Printf("Failed to create service database directory: %v", err)
+		return
+	}
+
+	var err error
+	ServiceDB, err = gorm.Open(sqlite.Open(consts.ServiceDBPath), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		log.Printf("Failed to connect to service database: %v", err)
+		ServiceDB = nil
+		return
+	}
+	ServiceDB.Exec("PRAGMA journal_mode = WAL;")
+	ServiceDB.Exec("PRAGMA busy_timeout = 5000;")
+	if err := ServiceDB.AutoMigrate(
+		&model.ServiceTask{},
+		&model.MapRegistry{},
+		&model.MapDeleteWhitelist{},
+		&model.ServiceSetting{},
+		&model.MapDownloadTask{},
+		&model.MapDownloadFile{},
+	); err != nil {
+		log.Printf("Failed to migrate service database: %v", err)
+		ServiceDB = nil
 	}
 }
 

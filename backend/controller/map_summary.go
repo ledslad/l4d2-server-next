@@ -2,6 +2,7 @@ package controller
 
 import (
 	"l4d2-manager-next/logic"
+	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -16,7 +17,10 @@ func GetMapSummaries(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"items": logic.GetMapSummaries(req.Maps),
-	})
+	summaries := logic.GetMapSummaries(req.Maps)
+	if err := logic.PopulateMapProgress(summaries); err != nil {
+		log.Printf("read map play progress: %v", err)
+	}
+	logic.PopulateMapDownloadTimes(summaries)
+	c.JSON(http.StatusOK, gin.H{"items": summaries})
 }

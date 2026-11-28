@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import { formatMapTime } from '../utils/mapPlayProgress';
   import { computed, h, onBeforeUnmount, reactive, ref, watch } from 'vue';
   import { message, Modal } from 'ant-design-vue';
   import type { TablePaginationConfig } from 'ant-design-vue';
@@ -7,6 +8,7 @@
     DownloadOutlined,
     ExclamationCircleOutlined,
     FileTextOutlined,
+    InfoCircleOutlined,
     PlusOutlined,
     ReloadOutlined,
     SearchOutlined,
@@ -19,6 +21,7 @@
     type ParsedDownloadItem,
   } from '../services/api';
   import { useAuthStore } from '../stores/auth';
+  import { copyToClipboard } from '../utils/clipboard';
   import SteamCDNSetting from './settings/SteamCDNSetting.vue';
   import MapImportRejectionDetails from './MapImportRejectionDetails.vue';
 
@@ -28,6 +31,8 @@
   const downloadTasks = ref<DownloadTask[]>([]);
   const tasksLoading = ref(false);
   const tasksError = ref('');
+  const detailsTaskId = ref<string | null>(null);
+  const detailsTask = computed(() => downloadTasks.value.find((task) => task.id === detailsTaskId.value));
   let tasksRequestId = 0;
   let tasksRequestPending = false;
   let tasksRefreshPending = false;
@@ -254,6 +259,7 @@
         const ok = await addParsedDownload(item, false);
         if (ok) {
           successCount++;
+          void loadDownloadTasks();
         } else {
           failCount++;
         }
@@ -311,13 +317,18 @@
   };
 
   const taskColumns = [
-    { title: '文件/URL', dataIndex: 'filename', key: 'filename' },
-    { title: '状态', dataIndex: 'status', key: 'status', width: 100 },
-    { title: '大小', dataIndex: 'formattedSize', key: 'size', width: 120 },
-    { title: '速度', dataIndex: 'formattedSpeed', key: 'speed', width: 130 },
-    { title: '进度', dataIndex: 'progress', key: 'progress', width: 200 },
-    { title: '操作', key: 'action', width: 80, align: 'right' as const },
+    { title: '地图 / 文件', key: 'filename', className: 'download-file-cell' },
+    { title: '状态', key: 'status', width: 184, className: 'download-status-cell' },
+    { title: '任务时间', key: 'time', width: 184, className: 'download-time-cell' },
+    { title: '操作', key: 'action', width: 120, align: 'right' as const, className: 'download-action-cell' },
   ];
+
+  const taskStatuses = {
+    0: { label: '等待下载', color: 'default' },
+    1: { label: '下载中', color: 'processing' },
+    2: { label: '已完成', color: 'success' },
+    3: { label: '失败', color: 'error' },
+  } satisfies Record<DownloadTask['status'], { label: string; color: string }>;
 
   const parsedLinkColumns = [
     { title: '预览', key: 'preview', width: 84 },
@@ -340,12 +351,42 @@
     }
   };
 
+  const getTaskFilename = (task: DownloadTask) => (task.installedFiles?.length === 1 ? task.installedFiles[0] : task.filename)
+    || getFileNameFromUrl(task.url);
+
+  const getTaskTitle = (task: DownloadTask) => task.title || getTaskFilename(task);
+
+  const getTaskStatus = (task: DownloadTask) => taskStatuses[task.status] ?? taskStatuses[0];
+
+  const detailInstalledFiles = computed(() => {
+    const files = detailsTask.value?.installedFiles ?? [];
+    return files.length === 1 && files[0] === detailsTask.value?.filename ? [] : files;
+  });
+
+  const taskRows = computed(() => downloadTasks.value.map((task) => {
+    const filename = getTaskFilename(task);
+    const title = task.title || filename;
+    const installedCount = task.installedFiles?.length ?? 0;
+    return {
+      ...task,
+      displayTitle: title,
+      displayFile: installedCount > 1 ? `${installedCount} 个安装文件` : (filename === title ? '' : filename),
+      displayStatus: getTaskStatus(task),
+    };
+  }));
+
+  const copyTaskUrl = async (url: string) => {
+    if (await copyToClipboard(url)) message.success('已复制来源链接');
+    else message.error('复制失败，请选中链接手动复制');
+  };
+
   const taskPaginationConfig = reactive<TablePaginationConfig>({
     current: 1,
     pageSize: 10,
     showSizeChanger: true,
     pageSizeOptions: ['10', '20', '50', '100'],
     showTotal: (total: number) => `共 ${total} 条`,
+    locale: { items_per_page: '条 / 页', prev_page: '上一页', next_page: '下一页' },
   });
 
   const handleTaskTableChange = (pag: TablePaginationConfig) => {
@@ -426,119 +467,154 @@
 
       <a-alert v-if="tasksError" :message="tasksError" type="error" show-icon />
 
-      <!-- Task List -->
-      <a-table
-        :columns="taskColumns"
-        :dataSource="downloadTasks"
-        :loading="tasksLoading"
-        :pagination="taskPaginationConfig"
-        @change="handleTaskTableChange"
-        row-key="id"
-        :scroll="{ x: 900 }"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'filename'">
-            <div class="flex flex-col gap-1 min-w-[120px]">
-              <div
-                class="font-bold text-sm truncate"
-                :title="record.filename || getFileNameFromUrl(record.url)"
-              >
-                {{ record.filename || getFileNameFromUrl(record.url) }}
+      <div class="download-list">
+        <a-table
+          class="download-table"
+          :columns="taskColumns"
+          :dataSource="taskRows"
+          :loading="tasksLoading"
+          :pagination="taskPaginationConfig"
+          :locale="{ emptyText: '暂无下载任务' }"
+          @change="handleTaskTableChange"
+          row-key="id"
+          size="small"
+          table-layout="fixed"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'filename'">
+              <div class="download-title line-clamp-2 wrap-anywhere font-semibold leading-5" :title="record.displayTitle">
+                {{ record.displayTitle }}
               </div>
               <div
-                class="text-xs text-gray-400 truncate max-w-[150px] md:max-w-md"
-                :title="record.url"
+                v-if="record.displayFile || record.formattedSize"
+                class="mt-1 flex min-w-0 items-center gap-2 text-xs text-gray-500 dark:text-gray-400"
               >
-                {{ record.url }}
+                <span v-if="record.displayFile" class="truncate" :title="record.displayFile">
+                  {{ record.displayFile }}
+                </span>
+                <span v-if="record.formattedSize" class="shrink-0 tabular-nums">{{ record.formattedSize }}</span>
               </div>
-              <div v-if="record.status === 3 && !record.import_rejection?.violations?.length" class="text-xs text-red-500 break-words">
-                失败原因: {{ record.message }}
+              <div v-if="record.status === 3" class="mt-1 truncate text-xs text-red-700 dark:text-red-300">
+                {{ record.import_rejection?.violations?.length ? '导入风险检查未通过' : record.message || '下载失败' }}
               </div>
-              <MapImportRejectionDetails
-                v-if="record.status === 3 && record.import_rejection?.violations?.length"
-                :violations="record.import_rejection.violations"
-              />
-            </div>
+            </template>
+            <template v-else-if="column.key === 'status'">
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <a-tag class="mr-0" :color="record.displayStatus.color">{{ record.displayStatus.label }}</a-tag>
+                <span v-if="record.status === 1" class="whitespace-nowrap text-xs tabular-nums text-gray-500 dark:text-gray-400">
+                  {{ record.formattedSpeed || '0 B/s' }}
+                </span>
+              </div>
+              <div v-if="record.status === 1" class="flex min-w-[96px] items-center gap-2">
+                <a-progress
+                  class="min-w-0 flex-1"
+                  :percent="record.progress || 0"
+                  size="small"
+                  :show-info="false"
+                  status="active"
+                  :aria-label="'下载进度 ' + (record.progress || 0).toFixed(1) + '%'"
+                />
+                <span class="text-xs tabular-nums">{{ (record.progress || 0).toFixed(1) }}%</span>
+              </div>
+            </template>
+            <template v-else-if="column.key === 'time'">
+              <div class="download-timestamps text-xs tabular-nums">
+                <span class="text-gray-500 dark:text-gray-400">提交</span>
+                <span>{{ formatMapTime(record.createdAt) }}</span>
+                <template v-if="record.status === 2">
+                  <span class="text-gray-500 dark:text-gray-400">完成</span>
+                  <span>{{ formatMapTime(record.completedAt) }}</span>
+                </template>
+              </div>
+            </template>
+            <template v-else-if="column.key === 'action'">
+              <div class="flex justify-end">
+                <a-button
+                  v-if="record.status === 0 || record.status === 1"
+                  type="text"
+                  size="small"
+                  danger
+                  @click="cancelTask(record.id)"
+                  title="取消任务"
+                  aria-label="取消任务"
+                >
+                  <template #icon><close-circle-outlined /></template>
+                </a-button>
+                <a-button
+                  v-if="record.status === 3"
+                  type="text"
+                  size="small"
+                  @click="restartTask(record.id)"
+                  title="重试任务"
+                  aria-label="重试任务"
+                >
+                  <template #icon><reload-outlined /></template>
+                </a-button>
+                <a-button
+                  type="link"
+                  size="small"
+                  title="任务详情"
+                  aria-label="任务详情"
+                  @click="detailsTaskId = record.id"
+                >
+                  <template #icon><info-circle-outlined /></template>
+                  <span class="download-details-label">详情</span>
+                </a-button>
+              </div>
+            </template>
           </template>
-          <template v-else-if="column.key === 'status'">
-            <div class="min-w-[80px]">
-              <a-tag
-                class="mr-0"
-                :color="
-                  record.status === 2
-                    ? 'success'
-                    : record.status === 1
-                      ? 'processing'
-                      : record.status === 3
-                        ? 'error'
-                        : 'default'
-                "
-              >
-                {{
-                  record.status === 2
-                    ? '已完成'
-                    : record.status === 1
-                      ? '下载中'
-                      : record.status === 3
-                        ? '失败'
-                        : '等待中'
-                }}
-              </a-tag>
-            </div>
-          </template>
-          <template v-else-if="column.key === 'size'">
-            <a-tag class="mr-0">
-              {{ record.formattedSize || '未知大小' }}
-            </a-tag>
-          </template>
-          <template v-else-if="column.key === 'speed'">
-            <span class="text-xs text-gray-600 dark:text-gray-300 whitespace-nowrap">
-              {{ record.status === 1 ? record.formattedSpeed || '0 B/s' : '-' }}
-            </span>
-          </template>
-          <template v-else-if="column.key === 'progress'">
-            <div class="flex flex-col items-start gap-1 min-w-[100px]">
-              <a-progress
-                :percent="Number((record.progress || 0).toFixed(1))"
-                size="small"
-                :show-info="false"
-                :status="
-                  record.status === 3 ? 'exception' : record.status === 2 ? 'success' : 'active'
-                "
-              />
-              <span class="text-xs text-gray-500 dark:text-gray-400">
-                {{ (record.progress || 0).toFixed(1) }}%
-              </span>
-            </div>
-          </template>
-          <template v-else-if="column.key === 'action'">
-            <a-space>
-              <a-button
-                v-if="record.status === 0 || record.status === 1"
-                type="text"
-                size="small"
-                danger
-                @click="cancelTask(record.id)"
-                class="!flex !items-center !justify-center"
-                title="取消"
-              >
-                <template #icon><close-circle-outlined /></template>
-              </a-button>
-              <a-button
-                v-if="record.status === 3"
-                type="text"
-                size="small"
-                @click="restartTask(record.id)"
-                class="!flex !items-center !justify-center"
-                title="重试"
-              >
-                <template #icon><reload-outlined /></template>
-              </a-button>
-            </a-space>
-          </template>
-        </template>
-      </a-table>
+        </a-table>
+      </div>
     </div>
+
+    <a-modal
+      :open="!!detailsTask"
+      title="下载任务详情"
+      width="min(560px, calc(100vw - 24px))"
+      :footer="null"
+      @cancel="detailsTaskId = null"
+    >
+      <div v-if="detailsTask" class="space-y-4">
+        <div class="flex flex-wrap items-start gap-2">
+          <div class="min-w-0 flex-1 wrap-anywhere font-semibold">{{ getTaskTitle(detailsTask) }}</div>
+          <a-tag class="mr-0" :color="getTaskStatus(detailsTask).color">{{ getTaskStatus(detailsTask).label }}</a-tag>
+        </div>
+        <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 break-words [&>dt]:text-gray-500 dark:[&>dt]:text-gray-400 [&>dd]:m-0">
+          <dt>任务文件</dt>
+          <dd>{{ detailsTask.filename || getFileNameFromUrl(detailsTask.url) }}</dd>
+          <template v-if="detailInstalledFiles.length">
+            <dt>安装文件</dt>
+            <dd>
+              <ul class="m-0 list-none p-0">
+                <li v-for="file in detailInstalledFiles" :key="file">{{ file }}</li>
+              </ul>
+            </dd>
+          </template>
+          <dt>大小</dt>
+          <dd>{{ detailsTask.formattedSize || '未知大小' }}</dd>
+          <dt>提交时间</dt>
+          <dd>{{ formatMapTime(detailsTask.createdAt) }}</dd>
+          <template v-if="detailsTask.status === 2">
+            <dt>完成时间</dt>
+            <dd>{{ formatMapTime(detailsTask.completedAt) }}</dd>
+          </template>
+        </dl>
+        <div v-if="detailsTask.url" class="rounded-lg bg-gray-50 p-3 dark:bg-gray-800">
+          <div class="mb-1 flex items-center justify-between gap-2">
+            <span class="font-medium">来源链接</span>
+            <a-button size="small" type="link" @click="copyTaskUrl(detailsTask.url)">复制链接</a-button>
+          </div>
+          <div class="wrap-anywhere text-xs text-gray-600 dark:text-gray-300">{{ detailsTask.url }}</div>
+        </div>
+        <template v-if="detailsTask.status === 3">
+          <MapImportRejectionDetails
+            v-if="detailsTask.import_rejection?.violations?.length"
+            :violations="detailsTask.import_rejection.violations"
+          />
+          <a-alert v-else :message="detailsTask.message || '下载失败'" type="error" show-icon class="wrap-anywhere" />
+        </template>
+      </div>
+    </a-modal>
 
     <a-modal
       v-model:open="addTaskVisible"
@@ -666,6 +742,105 @@
 </template>
 
 <style scoped>
+  .download-list {
+    container-type: inline-size;
+    --download-border: var(--color-gray-200);
+  }
+
+  :global(.dark .download-list) {
+    --download-border: var(--color-gray-800);
+  }
+
+  .download-table :deep(.ant-table-container) {
+    overflow: hidden;
+    border: 1px solid var(--download-border);
+    border-radius: 8px;
+  }
+
+  .download-table :deep(.ant-table-small .ant-table-thead > tr > th.ant-table-cell),
+  .download-table :deep(.ant-table-small .ant-table-tbody > tr > td.ant-table-cell) {
+    padding: 10px 14px;
+  }
+
+  .download-table :deep(.ant-table-tbody > tr:last-child > td) {
+    border-bottom: 0;
+  }
+
+  .download-timestamps {
+    display: grid;
+    grid-template-columns: auto auto;
+    justify-content: start;
+    gap: 2px 8px;
+    white-space: nowrap;
+  }
+
+  @container (max-width: 680px) {
+    .download-table :deep(table),
+    .download-table :deep(tbody) {
+      display: block;
+    }
+
+    .download-table :deep(colgroup) {
+      display: none;
+    }
+
+    .download-table :deep(thead) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .download-table :deep(.ant-table-row) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas: 'file status' 'time action';
+      align-items: center;
+      column-gap: 8px;
+      padding: 10px;
+      border-bottom: 1px solid var(--download-border);
+    }
+
+    .download-table :deep(.ant-table-row:last-child) {
+      border-bottom: 0;
+    }
+
+    .download-table :deep(.ant-table-small .ant-table-tbody > .ant-table-row > td.ant-table-cell) {
+      display: block;
+      min-width: 0;
+      padding: 2px 0;
+      border-bottom: 0;
+    }
+
+    .download-table :deep(.download-file-cell) { grid-area: file; }
+    .download-table :deep(.download-status-cell) {
+      grid-area: status;
+      max-width: 112px;
+      justify-self: end;
+    }
+    .download-table :deep(.download-time-cell) { grid-area: time; }
+    .download-table :deep(.download-action-cell) { grid-area: action; }
+
+    .download-table :deep(.download-status-cell > :first-child) {
+      justify-content: flex-end;
+    }
+
+    .download-table :deep(.ant-table-placeholder td) {
+      display: block;
+    }
+
+    .download-title {
+      -webkit-line-clamp: 3;
+    }
+  }
+
+  @container (max-width: 255px) {
+    .download-details-label {
+      display: none;
+    }
+  }
+
   :global(.download-config-modal .ant-modal) {
     max-width: calc(100vw - 24px);
   }

@@ -15,12 +15,30 @@ type Campaign = vpkmission.Campaign
 type Chapter = vpkmission.Chapter
 
 type MapSummary struct {
-	Title        string           `json:"title"`
-	Campaigns    []string         `json:"campaigns"`
-	ChapterCount int              `json:"chapter_count"`
-	Error        string           `json:"error"`
-	Inspection   MapVPKInspection `json:"inspection"`
-	Workshop     *WorkshopMeta    `json:"workshop,omitempty"`
+	Title        string            `json:"title"`
+	Campaigns    []string          `json:"campaigns"`
+	ChapterCount int               `json:"chapter_count"`
+	Error        string            `json:"error"`
+	Inspection   MapVPKInspection  `json:"inspection"`
+	Workshop     *WorkshopMeta     `json:"workshop,omitempty"`
+	CampaignKeys []MapCampaignKey  `json:"-"`
+	PlayProgress []MapPlayProgress `json:"play_progress,omitempty"`
+	DownloadedAt string            `json:"downloaded_at,omitempty"`
+}
+
+type MapCampaignKey struct {
+	FirstMap     string
+	ChapterCount int
+}
+
+func MapCampaignKeys(campaigns []*Campaign) []MapCampaignKey {
+	keys := make([]MapCampaignKey, 0, len(campaigns))
+	for _, campaign := range campaigns {
+		if campaign != nil && len(campaign.Chapters) > 0 && campaign.Chapters[0] != nil {
+			keys = append(keys, MapCampaignKey{normalizeMapChapterCode(campaign.Chapters[0].Code), len(campaign.Chapters)})
+		}
+	}
+	return keys
 }
 
 type mapChapterDisplayInfo struct {
@@ -277,6 +295,7 @@ func buildMapSummary(campaigns []*Campaign) MapSummary {
 
 	return MapSummary{
 		Title:        strings.Join(titles, " / "),
+		CampaignKeys: MapCampaignKeys(campaigns),
 		Campaigns:    titles,
 		ChapterCount: chapterCount,
 	}

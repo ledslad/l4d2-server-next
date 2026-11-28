@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"l4d2-manager-next/logic"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -102,8 +104,37 @@ func ClearMapQueue(c *gin.Context) {
 	performMapQueueAction(c, logic.MapQueueActionClear, "")
 }
 
+func ReplaceMapQueue(c *gin.Context) {
+	var request struct {
+		Maps []string `json:"maps" binding:"required"`
+	}
+	if c.GetHeader("X-Map-Queue-Revision") == "" || c.ShouldBindJSON(&request) != nil {
+		FailWithError(c, http.StatusBadRequest, "缺少待播放列表或队列版本")
+		return
+	}
+	for _, code := range request.Maps {
+		if err := logic.ValidateMapQueueMapToken(code); err != nil {
+			respondMapQueueError(c, err)
+			return
+		}
+	}
+	defer LogOp(c, fmt.Sprintf("保存战役队列顺序 (%d)", len(request.Maps)))()
+	performMapQueueAction(c, logic.MapQueueActionReplace, strings.Join(request.Maps, " "))
+}
+
 func performMapQueueAction(c *gin.Context, kind logic.MapQueueActionKind, mapName string) {
-	response, err := executeMapQueueAction(kind, mapName)
+	var response logic.MapQueueActionResponse
+	var err error
+	if header := c.GetHeader("X-Map-Queue-Revision"); header != "" {
+		revision, parseErr := strconv.Atoi(header)
+		if parseErr != nil {
+			FailWithError(c, http.StatusBadRequest, "队列版本无效")
+			return
+		}
+		response, err = logic.ExecuteMapQueueRevision(kind, mapName, &revision)
+	} else {
+		response, err = executeMapQueueAction(kind, mapName)
+	}
 	if err != nil {
 		respondMapQueueError(c, err)
 		return

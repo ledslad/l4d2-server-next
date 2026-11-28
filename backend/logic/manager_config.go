@@ -23,6 +23,7 @@ type ManagerConfig struct {
 	EnableMonitorHistory bool            `json:"enable_monitor_history"`
 	EnableVPKTrim        bool            `json:"enable_vpk_trim"`
 	MapImportPolicy      MapImportPolicy `json:"map_import_policy"`
+	MapSyncPolicy        MapSyncPolicy   `json:"map_sync_policy"`
 	MapHotReloadCommand  string          `json:"map_hot_reload_command"`
 	SteamCDNIP           string          `json:"steam_cdn_ip,omitempty"`
 	// DiskUsageLimitPercent 是地图上传与下载任务允许的磁盘使用率上限。

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"l4d2-manager-next/logic"
+	"log"
 	"net/http"
 	"strings"
 
@@ -21,10 +22,21 @@ func GetMapMissionDetail(c *gin.Context) {
 		return
 	}
 
+	keys := logic.MapCampaignKeys(campaigns)
+	codes := make([]string, 0, len(keys))
+	for _, campaign := range keys {
+		codes = append(codes, campaign.FirstMap)
+	}
+	progress, err := logic.LoadMapPlayProgress(codes, true)
+	if err != nil {
+		log.Printf("read map play history: %v", err)
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"name":      mapName,
-		"campaigns": campaigns,
-		"workshop":  loadMapWorkshopMeta(mapName),
+		"name":                    mapName,
+		"campaigns":               campaigns,
+		"workshop":                loadMapWorkshopMeta(mapName),
+		"play_progress":           logic.MapCampaignsProgress(keys, progress),
+		"play_progress_available": err == nil,
 	})
 }
 

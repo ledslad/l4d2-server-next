@@ -1,14 +1,16 @@
 <script setup lang="ts">
-  import { ref, computed, onMounted, onUnmounted, h, watch, reactive } from 'vue';
+  import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, h, watch, reactive } from 'vue';
   defineOptions({ name: 'Maps' });
   import {
     api,
     type MapDictionaryChapterInspection,
     type MapMissionCampaign,
+    type MapPlayProgress,
     type MapSummaryItem,
     type MapWorkshopMeta,
   } from '../services/api';
   import { useAuthStore } from '../stores/auth';
+  import { formatMapTime, playStatusLabels, playStatusColors, playEventLabels, playReasonLabels } from '../utils/mapPlayProgress';
   import MapGlobalScriptsModal from '../components/MapGlobalScriptsModal.vue';
   import MapScriptOverridesModal from '../components/MapScriptOverridesModal.vue';
   import MapHotReloadSetting from '../components/settings/MapHotReloadSetting.vue';
@@ -18,6 +20,8 @@
   import MapWorkshopInfo from '../components/MapWorkshopInfo.vue';
   import { getWorkshopPreviewURL, getWorkshopSteamURL } from '../utils/mapWorkshop';
   import MapDownloadPanel from '../components/MapDownloadPanel.vue';
+  import MapSyncAllowlist from '../components/MapSyncAllowlist.vue';
+  import { useCurrentMapProgress } from '../utils/useCurrentMapProgress';
   import { message, Modal } from 'ant-design-vue';
   import type { TablePaginationConfig } from 'ant-design-vue';
   import {
@@ -34,9 +38,16 @@
   const authStore = useAuthStore();
   const isAdmin = computed(() => authStore.isAdmin);
   const activeTab = ref('local');
+  const viewActive = ref(true);
   const maps = ref<Array<{ name: string; size: string; info: string }>>([]);
   const mapSummaries = ref<Record<string, MapSummaryItem>>({});
   const mapSummaryLoading = ref<Record<string, boolean>>({});
+  const currentGame = useCurrentMapProgress(
+    computed(() => viewActive.value && activeTab.value === 'local'),
+    (filename, summary) => {
+      mapSummaries.value = { ...mapSummaries.value, [filename]: summary };
+    }
+  );
   const loading = ref(false);
   const searchQuery = ref('');
   const selectedRowKeys = ref<string[]>([]);
@@ -49,6 +60,8 @@
   const detailLoading = ref(false);
   const detailMapName = ref('');
   const detailCampaigns = ref<MapMissionCampaign[]>([]);
+  const detailProgress = ref<MapPlayProgress[]>([]);
+  const detailProgressAvailable = ref(true);
   const detailWorkshop = ref<MapWorkshopMeta | null>(null);
   const detailError = ref('');
   const failedPreviewURLs = ref(new Set<string>());
@@ -187,6 +200,8 @@
 
     detailMapName.value = name;
     detailCampaigns.value = [];
+    detailProgress.value = [];
+    detailProgressAvailable.value = true;
     detailWorkshop.value = mapSummaries.value[name]?.workshop || null;
     detailError.value = '';
     detailVisible.value = true;
@@ -197,6 +212,8 @@
       if (requestID !== detailRequestID) return;
       detailMapName.value = detail.name || name;
       detailCampaigns.value = detail.campaigns || [];
+      detailProgress.value = detail.play_progress || [];
+      detailProgressAvailable.value = detail.play_progress_available !== false;
       detailWorkshop.value = detail.workshop || detailWorkshop.value;
     } catch (e: any) {
       if (requestID !== detailRequestID) return;
@@ -254,6 +271,8 @@
 
   const mapColumns = [
     { title: '地图名称', dataIndex: 'name', key: 'name' },
+    { title: '游玩进度', key: 'progress', width: 205 },
+    { title: '最近下载', key: 'downloaded', width: 135 },
     { title: '大小', dataIndex: 'size', key: 'size', width: 100 },
     { title: '操作', key: 'action', width: 240, align: 'right' as const },
   ];
@@ -417,6 +436,8 @@
   onMounted(() => {
     loadMaps();
   });
+  onActivated(() => { viewActive.value = true; });
+  onDeactivated(() => { viewActive.value = false; });
 
   onUnmounted(() => {
     detailRequestID++;
@@ -623,6 +644,24 @@
                   </div>
                 </div>
               </template>
+              <template v-else-if="column.key === 'progress'">
+                <div v-if="currentGame && currentGame.filename === record.name" class="text-xs">
+                  <a-tag :color="playStatusColors.playing">游玩中 {{ currentGame.index }}/{{ currentGame.total }}</a-tag>
+                  <span>已完成 {{ currentGame.completed }} 关</span>
+                </div>
+                <template v-else>
+                  <div v-for="progress in mapSummaries[record.name]?.play_progress" :key="progress.first_map" class="text-xs">
+                    <a-tag :color="progress.status === 'playing' ? 'default' : playStatusColors[progress.status]">
+                      {{ progress.status === 'playing' ? '最近游玩' : playStatusLabels[progress.status] || progress.status }}
+                    </a-tag>
+                    <span>已完成 {{ progress.completed_chapters }} 关</span>
+                  </div>
+                  <span v-if="!mapSummaries[record.name]?.play_progress?.length" class="text-gray-500">—</span>
+                </template>
+              </template>
+              <template v-else-if="column.key === 'downloaded'">
+                {{ formatMapTime(mapSummaries[record.name]?.downloaded_at) }}
+              </template>
               <template v-else-if="column.key === 'size'">
                 <span class="text-xs text-gray-500 dark:text-gray-400">{{ record.size }}</span>
               </template>
@@ -746,6 +785,25 @@
               @image-error="markPreviewFailed"
             />
             <a-alert v-if="detailError" type="warning" show-icon :message="detailError" />
+            <a-alert v-if="!detailProgressAvailable" type="warning" show-icon message="游玩记录暂不可用" />
+            <section v-for="progress in detailProgress" :key="progress.first_map" class="space-y-2">
+              <h3 class="font-semibold">{{ progress.title }} · 游玩历史</h3>
+              <p v-if="progress.last_completed_at">最近通关 {{ formatMapTime(progress.last_completed_at) }}</p>
+              <a-collapse>
+                <a-collapse-panel v-for="run in [...(progress.runs ?? [])].reverse()" :key="run.id">
+                  <template #header>
+                    <span class="mr-2">{{ formatMapTime(run.events[0]?.at) }}</span>
+                    <a-tag :color="playStatusColors[run.status]">{{ playStatusLabels[run.status] || run.status }}</a-tag>
+                  </template>
+                  <ul class="space-y-1">
+                    <li v-for="(event, index) in run.events" :key="index">
+                      {{ formatMapTime(event.at) }} · {{ event.chapter }} · {{ playEventLabels[event.kind] || event.kind }}
+                      <span v-if="event.reason && playReasonLabels[event.reason]"> · {{ playReasonLabels[event.reason] }}</span>
+                    </li>
+                  </ul>
+                </a-collapse-panel>
+              </a-collapse>
+            </section>
             <a-empty v-if="!detailCampaigns.length" description="未解析到战役章节" />
 
             <div
@@ -824,6 +882,9 @@
 
       <a-tab-pane key="download" tab="下载任务">
         <MapDownloadPanel :active="activeTab === 'download'" />
+      </a-tab-pane>
+      <a-tab-pane v-if="isAdmin" key="sync-allowlist" tab="同步白名单">
+        <MapSyncAllowlist />
       </a-tab-pane>
     </a-tabs>
   </div>

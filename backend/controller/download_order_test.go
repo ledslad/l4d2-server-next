@@ -6,6 +6,23 @@ import (
 	"time"
 )
 
+func TestWaitingDownloadIsListedWhenAllSlotsAreBusy(t *testing.T) {
+	downloader := NewDownloader()
+	for i := 0; i < cap(downloader.semaphore); i++ {
+		downloader.semaphore <- struct{}{}
+	}
+	downloader.AddTaskWithFilename("https://example.invalid/queued.vpk", "queued.vpk")
+	task := downloader.tasks[0]
+	t.Cleanup(func() {
+		task.Cancel()
+		<-task.done
+	})
+	rows := downloader.GetTasksInfo()
+	if len(rows) != 1 || rows[0]["status"] != DOWNLOAD_STATUS_PENDING || rows[0]["filename"] != "queued.vpk" {
+		t.Fatalf("waiting download not visible: %+v", rows)
+	}
+}
+
 func TestDownloadHistoryNewestBeforePagination(t *testing.T) {
 	d := NewDownloader()
 	base := time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC)

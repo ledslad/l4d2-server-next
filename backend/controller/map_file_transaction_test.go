@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"l4d2-manager-next/consts"
 	"l4d2-manager-next/logic"
 	"net/http"
@@ -46,31 +45,20 @@ func TestClearRemovesVPKAndWorkshopMeta(t *testing.T) {
 	if err != nil || len(data) != 0 {
 		t.Fatalf("maplist = %q, err = %v", string(data), err)
 	}
-	records, err := filepath.Glob(filepath.Join(addonsPath, "deleted-vpk-meta", "*.json"))
+	snapshot, err := servicePublicSnapshot(logic.MapSyncPolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(records) != 2 {
-		t.Fatalf("expected one deletion per removed VPK, got %v", records)
+	items := snapshot["deleted"].([]map[string]any)
+	if len(items) != 2 {
+		t.Fatalf("expected one deletion per removed VPK, got %v", items)
 	}
 	want := map[string]string{"one": "123734884", "two": ""}
-	for _, path := range records {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var record struct {
-			ID         string `json:"id"`
-			WorkshopID string `json:"workshop_id"`
-			Status     string `json:"status"`
-		}
-		if err := json.Unmarshal(data, &record); err != nil {
-			t.Fatal(err)
-		}
-		id := record.ID
+	for _, item := range items {
+		id, _ := item["id"].(string)
 		workshopID, ok := want[id]
-		if !ok || record.WorkshopID != workshopID || record.Status != "removed" {
-			t.Fatalf("unexpected deletion record: %+v", record)
+		if !ok || item["workshop_id"] != workshopID || item["status"] != "removed" || item["has_errors"] != false {
+			t.Fatalf("unexpected public deletion record: %v", item)
 		}
 		delete(want, id)
 	}

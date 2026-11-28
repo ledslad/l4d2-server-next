@@ -21,6 +21,9 @@ type fakeMapQueueSession struct {
 }
 
 func (s *fakeMapQueueSession) Execute(command string) (string, error) {
+	if command == "sm_clist_queue status" {
+		return "Unknown command \"sm_clist_queue\"", nil
+	}
 	s.commands = append(s.commands, command)
 	if len(s.replies) == 0 {
 		return "", errors.New("unexpected command: " + command)

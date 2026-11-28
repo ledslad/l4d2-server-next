@@ -20,3 +20,14 @@ func TestWorkshopFilenameRejectsUnsafeIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkshopItemsExcludeScreenshotsAndUseNamedVPKForUntitledMap(t *testing.T) {
+	items := normalizeWorkshopItems([]WorkshopDownloadItem{
+		{Result: 1, PublishedFileID: "231009440", Filename: "4000/screenshots/2014-02-22_00038.jpg", FileURL: "https://example.test/screenshot.jpg"},
+		{Result: 1, PublishedFileID: "2310094407", Filename: "myl4d2addons/DeadRide.vpk", FileURL: "https://example.test/map.vpk"},
+		{Result: 1, PublishedFileID: "2310094407", Title: " ", Filename: "myl4d2addons/DeadRide.vpk", FileURL: "https://example.test/map.vpk"},
+	})
+	if len(items) != 1 || items[0].Title != "DeadRide" {
+		t.Fatalf("expected the untitled VPK to use its source filename, got %+v", items)
+	}
+}

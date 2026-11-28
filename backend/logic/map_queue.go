@@ -42,6 +42,7 @@ type MapQueueSnapshot struct {
 	Active    *MapQueueItem     `json:"active"`
 	Pending   []MapQueueItem    `json:"pending"`
 	Schema    int               `json:"schema"`
+	Revision  *int              `json:"revision,omitempty"`
 }
 
 type MapQueueActionResponse struct {
@@ -63,6 +64,7 @@ const (
 	MapQueueActionPause    MapQueueActionKind = "pause"
 	MapQueueActionSkip     MapQueueActionKind = "skip"
 	MapQueueActionClear    MapQueueActionKind = "clear"
+	MapQueueActionReplace  MapQueueActionKind = "replace"
 )
 
 type MapQueueErrorKind string
@@ -152,6 +154,10 @@ func GetMapQueueSnapshot() (MapQueueSnapshot, error) {
 }
 
 func ExecuteMapQueueAction(kind MapQueueActionKind, mapName string) (MapQueueActionResponse, error) {
+	return ExecuteMapQueueRevision(kind, mapName, nil)
+}
+
+func ExecuteMapQueueRevision(kind MapQueueActionKind, mapName string, revision *int) (MapQueueActionResponse, error) {
 	command, err := buildMapQueueCommand(kind, mapName)
 	if err != nil {
 		return MapQueueActionResponse{}, err
@@ -162,6 +168,9 @@ func ExecuteMapQueueAction(kind MapQueueActionKind, mapName string) (MapQueueAct
 		return MapQueueActionResponse{}, mapQueueRCONError("RCON连接失败", err)
 	}
 	defer conn.Close()
+	if revision != nil {
+		command = "sm_clist_queue " + strings.TrimPrefix(command, "sm_mq ") + " " + strconv.Itoa(*revision)
+	}
 
 	raw, err := conn.Execute(command)
 	if err != nil {
@@ -218,6 +227,16 @@ func ValidateMapQueueMapToken(mapName string) error {
 
 func buildMapQueueCommand(kind MapQueueActionKind, mapName string) (string, error) {
 	switch kind {
+	case MapQueueActionReplace:
+		if len(mapName) > 420 {
+			return "", mapQueueInvalidError("一次保存的战役代码过长")
+		}
+		for _, code := range strings.Fields(mapName) {
+			if err := ValidateMapQueueMapToken(code); err != nil {
+				return "", err
+			}
+		}
+		return strings.TrimSpace("sm_mq replace " + strings.Join(strings.Fields(mapName), " ")), nil
 	case MapQueueActionAddFront:
 		if err := ValidateMapQueueMapToken(mapName); err != nil {
 			return "", err
@@ -266,11 +285,31 @@ func getMapQueueSnapshotWithSession(conn rconSession) (MapQueueSnapshot, error) 
 }
 
 func readMapQueueSnapshot(conn rconSession) (MapQueueSnapshot, error) {
-	statusRaw, err := conn.Execute("sm_mq status")
+	command := "sm_clist_queue"
+	statusRaw, err := conn.Execute(command + " status")
 	if err != nil {
 		return MapQueueSnapshot{}, mapQueueRCONError("RCON命令执行失败", err)
 	}
-	listRaw, err := conn.Execute("sm_mq list")
+	var revision *int
+	if strings.Contains(strings.ToLower(statusRaw), "unknown command") {
+		command = "sm_mq"
+		statusRaw, err = conn.Execute(command + " status")
+		if err != nil {
+			return MapQueueSnapshot{}, mapQueueRCONError("RCON命令执行失败", err)
+		}
+	} else {
+		lines := strings.Split(strings.TrimSpace(statusRaw), "\n")
+		if len(lines) != 2 || !strings.HasPrefix(lines[1], "CLIST_REVISION ") {
+			return MapQueueSnapshot{}, mapQueueProtocolError("三方轮换插件未返回队列版本")
+		}
+		value, parseErr := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(lines[1], "CLIST_REVISION ")))
+		if parseErr != nil {
+			return MapQueueSnapshot{}, mapQueueProtocolError("三方轮换插件返回的队列版本无效")
+		}
+		revision = &value
+		statusRaw = lines[0]
+	}
+	listRaw, err := conn.Execute(command + " list")
 	if err != nil {
 		return MapQueueSnapshot{}, mapQueueRCONError("RCON命令执行失败", err)
 	}
@@ -280,6 +319,13 @@ func readMapQueueSnapshot(conn rconSession) (MapQueueSnapshot, error) {
 			Installed: false,
 			Pending:   []MapQueueItem{},
 		}, nil
+	}
+	if revision != nil {
+		list, tail, found := strings.Cut(strings.TrimSpace(listRaw), "\nCLIST_REVISION ")
+		if !found || strings.TrimSpace(tail) != strconv.Itoa(*revision) {
+			return MapQueueSnapshot{}, &mapQueueSnapshotMismatch{message: "状态与列表版本不一致"}
+		}
+		listRaw = list
 	}
 
 	status, err := parseMapQueueStatus(statusRaw)
@@ -322,6 +368,7 @@ func readMapQueueSnapshot(conn rconSession) (MapQueueSnapshot, error) {
 		Active:    active,
 		Pending:   pending,
 		Schema:    mapQueueListSchema,
+		Revision:  revision,
 	}, nil
 }
 
@@ -505,6 +552,8 @@ func parseMapQueueActionReply(raw string) (string, string, bool) {
 
 func isMapQueueActionSuccess(kind MapQueueActionKind, mapName, message string) bool {
 	switch kind {
+	case MapQueueActionReplace:
+		return message == "待播放列表已保存。"
 	case MapQueueActionAddFront:
 		return message == "已添加 1 个地图到队首。"
 	case MapQueueActionAddBack:

@@ -7,7 +7,7 @@
 #define PLUGIN_NAME				"bots(coop)"
 #define PLUGIN_AUTHOR			"DDRKhat, Marcus101RR, Merudo, Lux, Shadowysn, sorallll"
 #define PLUGIN_DESCRIPTION		"coop"
-#define PLUGIN_VERSION			"1.11.8-local2"
+#define PLUGIN_VERSION			"1.11.8-local3"
 #define PLUGIN_URL				"https://forums.alliedmods.net/showthread.php?p=2405322#post2405322"
 
 #define GAMEDATA 				"bots"
@@ -86,8 +86,7 @@ bool
 	g_bRoundStart,
 	g_bShouldFixAFK,
 	g_bShouldIgnore,
-	g_bBlockUserMsg,
-	g_bInitialJoinRespawnCredit[MAXPLAYERS + 1];
+	g_bBlockUserMsg;
 
 enum ReconnectState {
 	RECONNECT_UNKNOWN = 0,
@@ -393,8 +392,13 @@ public void OnPluginStart() {
 	HookEvent("bot_player_replace",		Event_BotPlayerReplace);
 	HookEvent("finale_vehicle_leaving",	Event_FinaleVehicleLeaving);
 
-	if (g_bLateLoad)
+	if (g_bLateLoad) {
 		g_bRoundStart = !OnEndScenario();
+		for (int client = 1; client <= MaxClients; client++) {
+			if (IsClientInGame(client) && !IsFakeClient(client) && GetClientTeam(client) == TEAM_SURVIVOR)
+				RecordSurvivorParticipation(client);
+		}
+	}
 }
 
 public void OnPluginEnd() {
@@ -463,7 +467,7 @@ Action cmdJoinTeam2(int client, int args) {
 		return Plugin_Handled;
 	}
 
-	if (CheckJoinLimit()) {
+	if (GetClientTeam(client) != TEAM_SURVIVOR && CheckJoinLimit()) {
 		PrintToChat(client, "\x05已达到生还者数量限制 \x04%d\x01.", g_iJoinLimit);
 		return Plugin_Handled;
 	}
@@ -475,8 +479,11 @@ Action cmdJoinTeam2(int client, int args) {
 		}
 
 		case TEAM_SURVIVOR: {
-			PrintToChat(client, "你当前已在生还者队伍.");
-			return Plugin_Handled;
+			if (!CanRecoverDeadSeat(client)) {
+				PrintToChat(client, "你当前已在生还者队伍.");
+				return Plugin_Handled;
+			}
+			ChangeClientTeam(client, TEAM_SPECTATOR);
 		}
 
 		default:
@@ -490,10 +497,8 @@ Action cmdJoinTeam2(int client, int args) {
 bool JoinSurTeam(int client) {
 	int bot = GetClientOfUserId(g_ePlayer[client].Bot);
 	ReconnectState reconnectState = GetReconnectState(client);
-	bool reconnectAlive = reconnectState == RECONNECT_ALIVE;
-	bool canRespawn = g_iJoinRespawn == -1 || (g_iJoinRespawn && (IsFirstTime(client) || g_bInitialJoinRespawnCredit[client] || reconnectAlive));
-	if (reconnectState == RECONNECT_DEAD)
-		canRespawn = false;
+	bool canRespawn = reconnectState != RECONNECT_DEAD
+		&& (g_iJoinRespawn == -1 || HasJoinRespawnCredit(client, reconnectState));
 	if (!bot || !IsValidSurBot(bot))
 		bot = FindUselessSurBot(canRespawn);
 
@@ -527,15 +532,14 @@ bool JoinSurTeam(int client) {
 		}
 	}
 	else {
-		if (g_iJoinRespawn != -1)
-			g_bInitialJoinRespawnCredit[client] = false;
-
 		bool addBot = !bot;
 		if (addBot && (bot = SpawnSurBot()) == -1)
 			return false;
 
 		if (!IsPlayerAlive(bot)) {
 			RespawnPlayer(bot);
+			if (!IsPlayerAlive(bot))
+				return false;
 			canTake = CheckForTake(bot, TeleportPlayer(bot));
 		}
 		else
@@ -550,9 +554,6 @@ bool JoinSurTeam(int client) {
 			SetInvulnerable(bot, 1.5);
 			WriteTakeoverPanel(client, bot);
 		}
-
-		if (reconnectAlive)
-			ConsumeReconnectState(client);
 	}
 
 	return true;
@@ -994,13 +995,23 @@ public void OnClientDisconnect(int client) {
 
 	RecordDisconnectState(client);
 	g_ePlayer[client].AuthId[0] = '\0';
+	g_ePlayer[client].Bot = 0;
 	g_fNextManualAfk[client] = 0.0;
-	g_bInitialJoinRespawnCredit[client] = false;
 
 	if (g_bRoundStart) {
 		delete g_hBotsTimer;
 		g_hBotsTimer = CreateTimer(1.0, tmrBotsUpdate);
 	}
+}
+
+public void OnClientPostAdminCheck(int client) {
+	if (IsFakeClient(client))
+		return;
+
+	if (GetClientTeam(client) == TEAM_SURVIVOR && IsPlayerAlive(client))
+		RecordSurvivorParticipation(client);
+	if (g_iJoinFlags & JOIN_AUTOMATIC)
+		CreateTimer(1.0, tmrJoinTeam2, GetClientUserId(client), TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
 }
 
 Action tmrBotsUpdate(Handle timer) {
@@ -1084,6 +1095,10 @@ void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast) {
 
 void Event_RoundStart(Event event, const char[] name, bool dontBroadcast) {
 	g_bRoundStart = true;
+	for (int client = 1; client <= MaxClients; client++) {
+		if (IsClientInGame(client) && !IsFakeClient(client) && GetClientTeam(client) == TEAM_SURVIVOR && IsPlayerAlive(client))
+			RecordSurvivorParticipation(client);
+	}
 }
 
 void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast) {
@@ -1095,17 +1110,23 @@ void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast) {
 	g_hBotsTimer = CreateTimer(2.0, tmrBotsUpdate);
 
 	SetEntProp(client, Prop_Send, "m_isGhost", 0);
-	if (!IsFakeClient(client) && IsFirstTime(client))
-		RecordSteamID(client);
+	if (!IsFakeClient(client) && IsPlayerAlive(client))
+		RecordSurvivorParticipation(client);
 }
 
 void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast) {
 	int client = GetClientOfUserId(event.GetInt("userid"));
-	if (!client || !IsClientInGame(client) || !IsFakeClient(client) || GetClientTeam(client) != TEAM_SURVIVOR)
+	if (!client || !IsClientInGame(client) || GetClientTeam(client) != TEAM_SURVIVOR)
 		return;
+
+	if (!IsFakeClient(client)) {
+		RecordSurvivorParticipation(client);
+		return;
+	}
 
 	int player = GetIdlePlayerOfBot(client);
 	if (player && IsClientInGame(player) && !IsFakeClient(player) && GetClientTeam(player) == TEAM_SPECTATOR) {
+		RecordSurvivorParticipation(player);
 		SetHumanSpec(client, player);
 		TakeOverBot(player);
 	}
@@ -1117,15 +1138,8 @@ void Event_PlayerTeam(Event event, const char[] name, bool dontBroadcast) {
 		return;
 
 	switch (event.GetInt("team")) {
-		case TEAM_SPECTATOR: {
+		case TEAM_SPECTATOR:
 			g_ePlayer[client].Notify = true;
-
-			if (event.GetInt("oldteam") == TEAM_NOTEAM && IsFirstTime(client))
-				g_bInitialJoinRespawnCredit[client] = true;
-
-			if (g_iJoinFlags & JOIN_AUTOMATIC && event.GetInt("oldteam") == TEAM_NOTEAM)
-				CreateTimer(1.0, tmrJoinTeam2, event.GetInt("userid"), TIMER_REPEAT|TIMER_FLAG_NO_MAPCHANGE);
-		}
 
 		case TEAM_SURVIVOR:
 			SetEntProp(client, Prop_Send, "m_isGhost", 0);
@@ -1140,17 +1154,23 @@ Action tmrJoinTeam2(Handle timer, int client) {
 	if (!client || !IsClientInGame(client))
 		return Plugin_Stop;
 
-	if (GetClientTeam(client) > TEAM_SPECTATOR || GetBotOfIdlePlayer(client))
+	int team = GetClientTeam(client);
+	if (team == TEAM_INFECTED || (team == TEAM_SURVIVOR && IsPlayerAlive(client)) || GetBotOfIdlePlayer(client))
 		return Plugin_Stop;
 
-	if (CheckJoinLimit())
-		return Plugin_Stop;
-
-	if (!g_bRoundStart || PrepRestoreBots() || GetClientTeam(client) <= TEAM_NOTEAM)
+	if (!g_bRoundStart || PrepRestoreBots() || team <= TEAM_NOTEAM)
 		return Plugin_Continue;
 
-	JoinSurTeam(client);
-	return Plugin_Stop;
+	if (team == TEAM_SURVIVOR) {
+		if (!CanRecoverDeadSeat(client))
+			return Plugin_Stop;
+		ChangeClientTeam(client, TEAM_SPECTATOR);
+	}
+	else if (CheckJoinLimit()) {
+		return Plugin_Stop;
+	}
+
+	return JoinSurTeam(client) ? Plugin_Stop : Plugin_Continue;
 }
 
 void Event_PlayerBotReplace(Event event, char[] name, bool dontBroadcast) {
@@ -1186,6 +1206,10 @@ void Event_BotPlayerReplace(Event event, const char[] name, bool dontBroadcast) 
 		return;
 
 	int bot = GetClientOfUserId(event.GetInt("bot"));
+	// L4D2 can assign a dead seat while loading a chapter. Only a live
+	// takeover (or a real death event) counts as joining the round.
+	if (IsPlayerAlive(player))
+		RecordSurvivorParticipation(player);
 	SetEntProp(player, Prop_Send, "m_survivorCharacter", GetEntProp(bot, Prop_Send, "m_survivorCharacter"));
 
 	char model[128];
@@ -1238,9 +1262,12 @@ bool IsFirstTime(int client) {
 	return allow;
 }
 
-void RecordSteamID(int client) {
-	if (CacheSteamID(client))
-		g_smSteamIDs.SetValue(g_ePlayer[client].AuthId, false, true);
+void RecordSurvivorParticipation(int client) {
+	if (!g_bRoundStart || !CacheSteamID(client))
+		return;
+
+	g_smSteamIDs.SetValue(g_ePlayer[client].AuthId, false, true);
+	g_smReconnectStates.Remove(g_ePlayer[client].AuthId);
 }
 
 bool CacheSteamID(int client) {
@@ -1258,17 +1285,19 @@ void RecordDisconnectState(int client) {
 	if (!g_iReconnectRestoreState || !g_bRoundStart || !CacheSteamID(client))
 		return;
 
-	int subject = GetClientOfUserId(g_ePlayer[client].Bot);
-	if (!subject)
-		subject = GetBotOfIdlePlayer(client);
-	if (!subject)
-		subject = client;
+	int subject = IsClientInGame(client) && GetClientTeam(client) == TEAM_SURVIVOR
+		? client : GetBotOfIdlePlayer(client);
+
+	// A connection that drops before getting a body leaves the SteamID's
+	// previous state intact. A live reconnect can retry a failed allocation.
+	bool hasLiveBody = subject != 0 && IsPlayerAlive(subject);
+	if (!hasLiveBody && (IsFirstTime(client) || GetReconnectState(client) != RECONNECT_UNKNOWN))
+		return;
 
 	ReconnectState state = RECONNECT_DEAD;
-	if (subject > 0 && subject <= MaxClients && IsClientInGame(subject) &&
-		GetClientTeam(subject) == TEAM_SURVIVOR && IsPlayerAlive(subject) &&
-		!GetEntProp(subject, Prop_Send, "m_isIncapacitated") &&
-		!GetEntProp(subject, Prop_Send, "m_isHangingFromLedge"))
+	if (hasLiveBody &&
+		GetEntProp(subject, Prop_Send, "m_isIncapacitated") == 0 &&
+		GetEntProp(subject, Prop_Send, "m_isHangingFromLedge") == 0)
 	{
 		state = RECONNECT_ALIVE;
 	}
@@ -1286,9 +1315,12 @@ ReconnectState GetReconnectState(int client) {
 	return view_as<ReconnectState>(value);
 }
 
-void ConsumeReconnectState(int client) {
-	if (CacheSteamID(client))
-		g_smReconnectStates.Remove(g_ePlayer[client].AuthId);
+bool HasJoinRespawnCredit(int client, ReconnectState state) {
+	return g_iJoinRespawn > 0 && (state == RECONNECT_ALIVE || (state == RECONNECT_UNKNOWN && IsFirstTime(client)));
+}
+
+bool CanRecoverDeadSeat(int client) {
+	return g_iReconnectRestoreState != 0 && !IsPlayerAlive(client) && HasJoinRespawnCredit(client, GetReconnectState(client));
 }
 
 int GetBotOfIdlePlayer(int client) {
@@ -1810,6 +1842,9 @@ enum Obs_Mode
 **/
 void SetHumanSpec(int bot, int client) {
 	SDKCall(g_hSDK_SurvivorBot_SetHumanSpectator, bot, client);
+	// A live assigned Bot consumes the credit even before takeover.
+	if (IsPlayerAlive(bot) && GetIdlePlayerOfBot(bot) == client)
+		RecordSurvivorParticipation(client);
 	SetEntPropEnt(client, Prop_Send, "m_hObserverTarget", bot);
 	if (GetEntProp(client, Prop_Send, "m_iObserverMode") == 6)
 		SetEntProp(client, Prop_Send, "m_iObserverMode", 5);

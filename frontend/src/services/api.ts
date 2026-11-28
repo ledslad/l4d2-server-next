@@ -313,6 +313,9 @@ export interface DownloadConfig {
 }
 
 export interface DownloadTask {
+  title?: string;
+  installedFiles?: string[];
+  completedAt?: string | null;
   import_rejection?: { violations: MapImportViolation[] } | null;
   id: string;
   createdAt?: string;
@@ -345,9 +348,28 @@ export interface MapMissionCampaign {
 }
 
 export interface MapMissionDetail {
+  play_progress?: MapPlayProgress[];
+  play_progress_available?: boolean;
   name: string;
   campaigns: MapMissionCampaign[];
   workshop?: MapWorkshopMeta | null;
+}
+
+export interface MapPlayProgress {
+  first_map: string;
+  title: string;
+  status: string;
+  current_chapter: string;
+  played_chapters: number;
+  completed_chapters: number;
+  total_chapters: number;
+  last_completed_at: string | null;
+  reason?: string;
+  runs?: Array<{
+    id: number;
+    status: string;
+    events: Array<{ chapter: string; kind: string; reason?: string; at: string }>;
+  }>;
 }
 
 export interface MapWorkshopMeta {
@@ -381,6 +403,7 @@ export interface MapQueueSnapshot {
   active: MapQueueItem | null;
   pending: MapQueueItem[];
   schema: number;
+  revision?: number;
 }
 
 export interface MapQueueActionResponse {
@@ -455,6 +478,8 @@ export interface MapGlobalScriptUpdateResponse {
 }
 
 export interface MapSummaryItem {
+  play_progress?: MapPlayProgress[];
+  downloaded_at?: string;
   title: string;
   campaigns: string[];
   chapter_count: number;
@@ -511,6 +536,20 @@ export interface MonitorConfig {
 
 export interface VpkTrimConfig {
   enabled: boolean;
+}
+
+export interface MapSyncPolicy {
+  enabled: boolean;
+  entries: Record<string, string>;
+  revision: number;
+}
+
+export interface MapSyncCandidate {
+  filename: string;
+  title: string;
+  workshop_id: string;
+  size_bytes: number;
+  entry_id: string;
 }
 
 export interface MapImportPolicy {
@@ -775,12 +814,13 @@ class ApiService {
     return response;
   }
 
-  async postJson(url: string, data: any) {
+  async postJson(url: string, data: any, headers?: Record<string, string>) {
     const response = await fetch(url, {
       method: 'POST',
       headers: {
         ...this.createAuthHeaders(),
         'Content-Type': 'application/json',
+        ...headers,
       },
       body: JSON.stringify(data),
     });
@@ -1311,39 +1351,39 @@ class ApiService {
 
   async addMapQueueItem(
     map: string,
-    position: 'front' | 'back'
+    position: 'front' | 'back',
+    revision?: number
   ): Promise<MapQueueActionResponse> {
-    const response = await this.postJson('/maps/queue/add', { map, position });
-    if (!response.ok) throw new Error(await response.text());
-    return response.json();
+    return this.mapQueueAction('add', { map, position }, revision);
   }
 
-  async removeMapQueueItems(map: string): Promise<MapQueueActionResponse> {
-    const response = await this.postJson('/maps/queue/remove', { map });
-    if (!response.ok) throw new Error(await response.text());
-    return response.json();
+  async replaceMapQueue(maps: string[], revision: number): Promise<MapQueueActionResponse> {
+    return this.mapQueueAction('replace', { maps }, revision);
   }
 
-  async startMapQueue(mode: 'now' | 'after_campaign'): Promise<MapQueueActionResponse> {
-    const response = await this.postJson('/maps/queue/start', { mode });
-    if (!response.ok) throw new Error(await response.text());
-    return response.json();
+  async removeMapQueueItems(map: string, revision?: number): Promise<MapQueueActionResponse> {
+    return this.mapQueueAction('remove', { map }, revision);
   }
 
-  async pauseMapQueue(): Promise<MapQueueActionResponse> {
-    const response = await this.post('/maps/queue/pause');
-    if (!response.ok) throw new Error(await response.text());
-    return response.json();
+  async startMapQueue(mode: 'now' | 'after_campaign', revision?: number): Promise<MapQueueActionResponse> {
+    return this.mapQueueAction('start', { mode }, revision);
   }
 
-  async skipMapQueueItem(): Promise<MapQueueActionResponse> {
-    const response = await this.post('/maps/queue/skip');
-    if (!response.ok) throw new Error(await response.text());
-    return response.json();
+  async pauseMapQueue(revision?: number): Promise<MapQueueActionResponse> {
+    return this.mapQueueAction('pause', {}, revision);
   }
 
-  async clearMapQueue(): Promise<MapQueueActionResponse> {
-    const response = await this.post('/maps/queue/clear');
+  async skipMapQueueItem(revision?: number): Promise<MapQueueActionResponse> {
+    return this.mapQueueAction('skip', {}, revision);
+  }
+
+  async clearMapQueue(revision?: number): Promise<MapQueueActionResponse> {
+    return this.mapQueueAction('clear', {}, revision);
+  }
+
+  private async mapQueueAction(action: string, data: Record<string, unknown>, revision?: number): Promise<MapQueueActionResponse> {
+    const headers = revision === undefined ? undefined : { 'X-Map-Queue-Revision': String(revision) };
+    const response = await this.postJson('/maps/queue/' + action, data, headers);
     if (!response.ok) throw new Error(await response.text());
     return response.json();
   }
@@ -2265,6 +2305,18 @@ class ApiService {
 
   async getMapImportPolicy(): Promise<MapImportPolicy> {
     const response = await this.post('/maps/import-policy');
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async getMapSyncPolicy(): Promise<{ policy: MapSyncPolicy; candidates: MapSyncCandidate[] }> {
+    const response = await this.post('/maps/sync-allowlist');
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async setMapSyncPolicy(policy: MapSyncPolicy): Promise<MapSyncPolicy> {
+    const response = await this.postJson('/maps/sync-allowlist/update', policy);
     if (!response.ok) throw new Error(await this.readErrorMessage(response));
     return response.json();
   }

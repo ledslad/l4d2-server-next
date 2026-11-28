@@ -23,6 +23,7 @@ func main() {
 	db.InitDB()
 	db.InitPlayerStatsDB()
 	db.InitAuditDB()
+	db.InitServiceDB()
 	logic.StartAuditWriter()
 	if err := logic.InitAuthCodes(); err != nil {
 		log.Printf("authorization store initialization: %v", err)
@@ -106,6 +107,8 @@ func main() {
 	router.POST("/vpk-trim/config", middlewares.Auth(), controller.GetVPKTrimConfig)
 	router.POST("/config/vpk-trim", middlewares.Auth(), controller.SetVPKTrimConfig)
 	router.POST("/maps/import-policy", middlewares.Auth(), controller.GetMapImportPolicy)
+	router.POST("/maps/sync-allowlist", middlewares.Auth(), controller.GetMapSyncPolicy)
+	router.POST("/maps/sync-allowlist/update", middlewares.Auth(), controller.SetMapSyncPolicy)
 	router.POST("/config/map-import-policy", middlewares.Auth(), controller.SetMapImportPolicy)
 	router.POST("/disk-usage/config", middlewares.Auth(), controller.GetDiskUsageConfig)
 	router.POST("/config/disk-usage", middlewares.Auth(), controller.SetDiskUsageConfig)
@@ -135,6 +138,7 @@ func main() {
 	{
 		mapQueue.POST("/snapshot", controller.GetMapQueueSnapshot)
 		mapQueue.POST("/add", controller.AddMapQueueItem)
+		mapQueue.POST("/replace", controller.ReplaceMapQueue)
 		mapQueue.POST("/remove", controller.RemoveMapQueueItems)
 		mapQueue.POST("/start", controller.StartMapQueue)
 		mapQueue.POST("/pause", controller.PauseMapQueue)
@@ -143,9 +147,42 @@ func main() {
 	}
 
 	router.POST("/remove", middlewares.Auth(), controller.Remove)
+	router.POST("/maps/delete", middlewares.Auth(), controller.DeleteMap)
 	router.POST("/rename", middlewares.Auth(), controller.RenameMap)
 	router.POST("/getUserPlaytime", middlewares.Auth(), controller.GetUserPlaytime)
 	router.POST("/getVersion", controller.GetVersion) // Public
+
+	// Compatibility API formerly served by l4d2-service. Public manifest and
+	// health routes remain anonymous; mutating and operational routes require
+	// the service token or the manager administrator password.
+	router.GET("/health", controller.ServiceHealth)
+	router.GET("/api/public/maps", controller.ServicePublicMaps)
+	router.GET("/api/public/maps/deleted", controller.ServicePublicDeletedMaps)
+	serviceAPI := router.Group("/api", middlewares.ServiceAPIAuth())
+	{
+		serviceAPI.GET("/maps", controller.ServiceListMaps)
+		serviceAPI.GET("/maps/deleted", controller.ServiceDeletedMaps)
+		serviceAPI.GET("/maps/deleted-meta", controller.ServiceDeletedMaps)
+		serviceAPI.GET("/maps/:query", controller.ServiceGetMap)
+		serviceAPI.POST("/maps/delete", controller.ServiceDeleteMaps)
+		serviceAPI.POST("/maps/refresh", controller.ServiceRefreshMaps)
+		serviceAPI.GET("/maps/delete-whitelist", controller.ServiceWhitelist)
+		serviceAPI.GET("/maps/delete-whitelist/:workshopID", controller.ServiceWhitelistEntry)
+		serviceAPI.POST("/maps/delete-whitelist", controller.ServiceWhitelistCreate)
+		serviceAPI.PUT("/maps/delete-whitelist/:workshopID", controller.ServiceWhitelistUpdate)
+		serviceAPI.DELETE("/maps/delete-whitelist/:workshopID", controller.ServiceWhitelistDelete)
+		serviceAPI.POST("/downloads", controller.ServiceCreateDownload)
+		serviceAPI.POST("/downloads/batch", controller.ServiceCreateDownload)
+		serviceAPI.GET("/downloads/history", controller.ServiceDownloadHistory)
+		serviceAPI.GET("/tasks", controller.ServiceTasks)
+		serviceAPI.GET("/tasks/:taskID", controller.ServiceTaskDetail)
+		serviceAPI.POST("/server/change-map", controller.ServiceChangeMap)
+		serviceAPI.POST("/server/change-mode", controller.ServiceChangeMode)
+		serviceAPI.POST("/server/change-difficulty", controller.ServiceChangeDifficulty)
+		serviceAPI.POST("/server/rcon", controller.ServiceRCON)
+		serviceAPI.POST("/server/hot-reload", controller.ServiceServerHotReload)
+		serviceAPI.GET("/server/hot-reload/status", controller.ServiceServerHotReloadStatus)
+	}
 
 	// RCON Group
 	rcon := router.Group("/rcon", middlewares.Auth())

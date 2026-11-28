@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"l4d2-manager-next/consts"
+	"l4d2-manager-next/db"
 	"l4d2-manager-next/logic"
+	"l4d2-manager-next/model"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -66,6 +69,9 @@ type downloadTask struct {
 	filename          string        // 文件名
 	preferredFilename string        // 优先使用的文件名
 	workshopMeta      *logic.WorkshopMeta
+	completedAt       time.Time
+	mapTitle          string
+	installedFiles    []string
 }
 
 // 新增下载任务
@@ -276,6 +282,7 @@ func (dt *downloadTask) markCompleted() {
 	dt.progress = 100.0
 	dt.status = DOWNLOAD_STATUS_COMPLETED
 	dt.lastUpdate = time.Now()
+	dt.completedAt = dt.lastUpdate
 }
 
 // 定期更新下载速度
@@ -360,6 +367,10 @@ func (dt *downloadTask) download() {
 	// 检查响应状态
 	if resp.StatusCode != http.StatusOK {
 		dt.markFailed(fmt.Sprintf("HTTP错误: %d", resp.StatusCode))
+		return
+	}
+	if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "image/") {
+		dt.markFailed("下载链接返回了图片，请使用 L4D2 地图的下载链接")
 		return
 	}
 
@@ -497,6 +508,11 @@ func (dt *downloadTask) download() {
 	if f, err := os.Open(filePath); err == nil {
 		magic := make([]byte, 4)
 		if _, err := io.ReadFull(f, magic); err == nil {
+			if strings.HasPrefix(http.DetectContentType(magic), "image/") {
+				f.Close()
+				dt.markFailed("下载文件是图片，请检查工坊 ID 或下载链接")
+				return
+			}
 			// VPK Signature: 0x55aa1234 (Little Endian: 34 12 aa 55)
 			if magic[0] == 0x34 && magic[1] == 0x12 && magic[2] == 0xaa && magic[3] == 0x55 {
 				f.Close() // 关闭以便重命名
@@ -543,7 +559,52 @@ func (dt *downloadTask) download() {
 		}
 	}
 
+	dt.saveSuccessfulInstall(processedFiles)
 	dt.markCompleted()
+}
+
+func (dt *downloadTask) saveSuccessfulInstall(files []string) {
+	var titles []string
+	if dt.workshopMeta != nil && strings.TrimSpace(dt.workshopMeta.Title) != "" {
+		titles = append(titles, dt.workshopMeta.Title)
+	}
+	if len(titles) == 0 {
+		summaries := logic.GetMapSummaries(files)
+		for _, file := range files {
+			summary := summaries[file]
+			if summary.Workshop != nil && strings.TrimSpace(summary.Workshop.Title) != "" {
+				titles = append(titles, summary.Workshop.Title)
+			} else if title := summary.Title; title != "" {
+				titles = append(titles, title)
+			} else {
+				titles = append(titles, file)
+			}
+		}
+	}
+	title := strings.Join(titles, " / ")
+	dt.mu.Lock()
+	dt.mapTitle, dt.installedFiles = title, files
+	dt.mu.Unlock()
+	if err := logic.SaveMapDownload(model.MapDownloadTask{
+		ID: dt.id, OwnerID: dt.authCodeID, Title: title, Filename: dt.GetFilename(),
+		CreatedAt: dt.createdAt.UTC(), CompletedAt: time.Now().UTC(), Size: dt.GetTotalSize(),
+	}, files); err != nil {
+		log.Printf("persist map download %s: %v", dt.id, err)
+	}
+}
+
+func (dt *downloadTask) displayFields() (string, []string, *time.Time) {
+	dt.mu.RLock()
+	defer dt.mu.RUnlock()
+	title := dt.mapTitle
+	if title == "" && dt.workshopMeta != nil {
+		title = dt.workshopMeta.Title
+	}
+	if dt.completedAt.IsZero() {
+		return title, dt.installedFiles, nil
+	}
+	at := dt.completedAt.UTC()
+	return title, dt.installedFiles, &at
 }
 
 func executeDownloadRequest(req *http.Request) (*http.Response, func(), string, error) {
@@ -758,10 +819,13 @@ func (d *downloader) getTasksInfoForOwner(ownerID string) []map[string]any {
 	})
 
 	tasksInfo := make([]map[string]any, 0, len(tasks))
+	seen := make(map[string]bool, len(tasks))
 	for _, task := range tasks {
 		if ownerID != "" && task.authCodeID != ownerID {
 			continue
 		}
+		seen[task.id] = true
+		title, files, completedAt := task.displayFields()
 		tasksInfo = append(tasksInfo, map[string]any{
 			"id":               task.id,
 			"createdAt":        task.createdAt,
@@ -775,6 +839,35 @@ func (d *downloader) getTasksInfoForOwner(ownerID string) []map[string]any {
 			"totalSize":        task.GetTotalSize(),
 			"formattedSize":    task.GetFormattedSize(),
 			"filename":         task.GetFilename(),
+			"title":            title, "installedFiles": files, "completedAt": completedAt,
+		})
+	}
+	if db.ServiceDB != nil {
+		query := db.ServiceDB.Where("hidden = ?", false)
+		if ownerID != "" {
+			query = query.Where("owner_id = ?", ownerID)
+		}
+		var history []model.MapDownloadTask
+		if err := query.Order("created_at DESC").Find(&history).Error; err != nil {
+			log.Printf("read map download history: %v", err)
+		}
+		for _, task := range history {
+			if seen[task.ID] {
+				continue
+			}
+			var files []string
+			if err := json.Unmarshal([]byte(task.FilesJSON), &files); err != nil {
+				log.Printf("read installed files for download %s: %v", task.ID, err)
+			}
+			tasksInfo = append(tasksInfo, map[string]any{
+				"id": task.ID, "createdAt": task.CreatedAt, "completedAt": task.CompletedAt,
+				"filename": task.Filename, "title": task.Title, "installedFiles": files,
+				"url": "", "status": DOWNLOAD_STATUS_COMPLETED, "progress": 100,
+				"totalSize": task.Size, "formattedSize": formatFileSize(task.Size),
+			})
+		}
+		sort.SliceStable(tasksInfo, func(i, j int) bool {
+			return tasksInfo[i]["createdAt"].(time.Time).After(tasksInfo[j]["createdAt"].(time.Time))
 		})
 	}
 	return tasksInfo
@@ -798,6 +891,15 @@ func (d *downloader) ClearFinishedTasks() {
 }
 
 func (d *downloader) clearFinishedTasksForOwner(ownerID string) {
+	if db.ServiceDB != nil {
+		query := db.ServiceDB.Model(&model.MapDownloadTask{}).Where("hidden = ?", false)
+		if ownerID != "" {
+			query = query.Where("owner_id = ?", ownerID)
+		}
+		if err := query.Update("hidden", true).Error; err != nil {
+			log.Printf("clear map download history: %v", err)
+		}
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 

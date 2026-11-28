@@ -17,6 +17,7 @@ var AuthKeyPath string
 var MonitorDBPath string
 var PlayerStatsDBPath string
 var AuditDBPath string
+var ServiceDBPath string
 var ManagerConfigPath string
 var AccessControlConfigPath string
 var MapVPKInspectionsPath string
@@ -33,6 +34,10 @@ func init() {
 	MonitorDBPath = filepath.Join(ManagerDataPath, "monitor.db")
 	PlayerStatsDBPath = filepath.Join(ManagerDataPath, "player_stats.db")
 	AuditDBPath = filepath.Join(ManagerDataPath, "audit.db")
+	ServiceDBPath = filepath.Join(ManagerDataPath, "service.sqlite3")
+	if configured := os.Getenv("L4D2_SERVICE_DB_PATH"); configured != "" {
+		ServiceDBPath = configured
+	}
 	ManagerConfigPath = filepath.Join(ManagerDataPath, "manager_config.json")
 	AccessControlConfigPath = filepath.Join(ManagerDataPath, "access_control.json")
 	MapVPKInspectionsPath = filepath.Join(ManagerDataPath, "map_vpk_inspections.json")

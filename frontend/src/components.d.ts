@@ -80,6 +80,7 @@ declare module 'vue' {
     MapQueueModal: typeof import('./components/MapQueueModal.vue')['default']
     MapScriptOverridesModal: typeof import('./components/MapScriptOverridesModal.vue')['default']
     MapSelectorModal: typeof import('./components/MapSelectorModal.vue')['default']
+    MapSyncAllowlist: typeof import('./components/MapSyncAllowlist.vue')['default']
     MapUploadPanel: typeof import('./components/MapUploadPanel.vue')['default']
     MapWorkshopInfo: typeof import('./components/MapWorkshopInfo.vue')['default']
     PluginConfigModal: typeof import('./components/PluginConfigModal.vue')['default']

@@ -1,0 +1,36 @@
+"Games"
+{
+    "left4dead2"
+    {
+        "Signatures"
+        {
+            "CRifle_M60::PrimaryAttack"
+            {
+                "library" "server"
+                "linux" "@_ZN10CRifle_M6013PrimaryAttackEv"
+            }
+            "CChainsaw::ItemPostFrame"
+            {
+                "library" "server"
+                "linux" "@_ZN9CChainsaw13ItemPostFrameEv"
+            }
+        }
+        "Functions"
+        {
+            "CRifle_M60::PrimaryAttack"
+            {
+                "signature" "CRifle_M60::PrimaryAttack"
+                "callconv" "thiscall"
+                "return" "void"
+                "this" "entity"
+            }
+            "CChainsaw::ItemPostFrame"
+            {
+                "signature" "CChainsaw::ItemPostFrame"
+                "callconv" "thiscall"
+                "return" "void"
+                "this" "entity"
+            }
+        }
+    }
+}

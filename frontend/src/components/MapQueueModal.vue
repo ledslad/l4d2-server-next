@@ -44,6 +44,10 @@
   const showOfficial = ref(true);
   const activeCampaignKeys = ref<string[]>([]);
   const addPosition = ref<'front' | 'back'>('back');
+  const batchMaps = ref<string[]>([]);
+  const revision = computed(() => snapshot.value?.revision);
+  const campaignOptions = computed(() => allMaps.value.filter((map) => map.IsCustom && map.Chapters.length)
+    .map((map) => ({ label: map.Title, value: map.Chapters[0]!.Code })));
 
   const stateLabels: Record<MapQueueRunState, string> = {
     stopped: '已停止',
@@ -110,7 +114,7 @@
 
   const filteredMaps = computed(() => {
     let result = allMaps.value;
-    if (!showOfficial.value) {
+    if (revision.value !== undefined || !showOfficial.value) {
       result = result.filter((campaign) => campaign.IsCustom);
     }
 
@@ -213,7 +217,23 @@
   const addMap = async (mapCode: string) => {
     if (!canAdd.value) return;
     const code = mapCode.trim();
-    await runAction(`add:${code}`, () => api.addMapQueueItem(code, addPosition.value), true);
+    await runAction(`add:${code}`, () => api.addMapQueueItem(code, addPosition.value, revision.value), true);
+  };
+
+  const saveOrder = async (maps: string[]) => {
+    const queueRevision = revision.value;
+    if (!actionsAvailable.value || queueRevision === undefined) return;
+    await runAction('replace', () => api.replaceMapQueue(maps, queueRevision));
+  };
+
+  const moveMap = (index: number, offset: number) => {
+    const maps = snapshot.value?.pending.map((item) => item.map) ?? [];
+    const target = index + offset;
+    const code = maps[index];
+    if (!code || target < 0 || target >= maps.length) return;
+    maps.splice(index, 1);
+    maps.splice(target, 0, code);
+    void saveOrder(maps);
   };
 
   const sameMapCount = (mapName: string) =>
@@ -228,7 +248,7 @@
       okText: '全部删除',
       okType: 'danger',
       cancelText: '取消',
-      onOk: () => runAction(`remove:${item.map}`, () => api.removeMapQueueItems(item.map)),
+      onOk: () => runAction(`remove:${item.map}`, () => api.removeMapQueueItems(item.map, revision.value)),
     });
   };
 
@@ -239,7 +259,7 @@
         content: '当前战役仍作为执行中项目，通关后将继续进入下一项。',
         okText: '恢复队列',
         cancelText: '取消',
-        onOk: () => runAction('start:now', () => api.startMapQueue('now')),
+        onOk: () => runAction('start:now', () => api.startMapQueue('now', revision.value)),
       });
       return;
     }
@@ -249,14 +269,14 @@
       content: '服务器将立即切换至队首地图，切图期间 RCON 会短暂断开。',
       okText: '立即启动',
       cancelText: '取消',
-      onOk: () => runAction('start:now', () => api.startMapQueue('now')),
+      onOk: () => runAction('start:now', () => api.startMapQueue('now', revision.value)),
     });
   };
 
   const startAfterCampaign = () =>
-    runAction('start:after_campaign', () => api.startMapQueue('after_campaign'));
+    runAction('start:after_campaign', () => api.startMapQueue('after_campaign', revision.value));
 
-  const pauseQueue = () => runAction('pause', () => api.pauseMapQueue());
+  const pauseQueue = () => runAction('pause', () => api.pauseMapQueue(revision.value));
 
   const confirmClear = () => {
     Modal.confirm({
@@ -265,7 +285,7 @@
       okText: '清空并停止',
       okType: 'danger',
       cancelText: '取消',
-      onOk: () => runAction('clear', () => api.clearMapQueue()),
+      onOk: () => runAction('clear', () => api.clearMapQueue(revision.value)),
     });
   };
 
@@ -277,7 +297,7 @@
       content: '如果队列中还有有效地图，服务器可能立即切换至下一张地图。',
       okText: '跳过当前',
       cancelText: '取消',
-      onOk: () => runAction('skip', () => api.skipMapQueueItem()),
+      onOk: () => runAction('skip', () => api.skipMapQueueItem(revision.value)),
     });
   };
 
@@ -511,6 +531,10 @@
                         </div>
                       </div>
                     </div>
+                    <a-button-group v-if="revision !== undefined">
+                      <a-button :disabled="!actionsAvailable || position === 0" @click="moveMap(position, -1)">上移</a-button>
+                      <a-button :disabled="!actionsAvailable || position + 1 === pendingCount" @click="moveMap(position, 1)">下移</a-button>
+                    </a-button-group>
                     <a-button
                       danger
                       class="shrink-0"
@@ -529,6 +553,14 @@
           </a-tab-pane>
 
           <a-tab-pane key="add" tab="添加地图" :disabled="!snapshot?.installed">
+            <div v-if="revision !== undefined" class="mb-3 flex flex-wrap gap-2">
+              <a-select v-model:value="batchMaps" mode="multiple" :options="campaignOptions"
+                option-filter-prop="label" placeholder="选择要加入的三方战役" class="min-w-56 flex-1" />
+              <a-button :disabled="!canAdd || !batchMaps.length" :loading="actionKey === 'replace'"
+                @click="saveOrder([...new Set([...(snapshot?.pending.map((item) => item.map) ?? []), ...batchMaps])])">
+                批量加入队尾
+              </a-button>
+            </div>
             <div class="space-y-4">
               <div
                 class="flex flex-col gap-3 rounded-lg border border-gray-200 p-3 dark:border-gray-700 sm:flex-row sm:items-center sm:justify-between"
@@ -607,7 +639,7 @@
 
                     <div class="chapter-grid">
                       <article
-                        v-for="chapter in campaign.Chapters"
+                        v-for="chapter in (revision === undefined ? campaign.Chapters : campaign.Chapters.slice(0, 1))"
                         :key="chapter.Code"
                         class="chapter-card border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900"
                       >
