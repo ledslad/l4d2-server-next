@@ -1,7 +1,7 @@
 <script setup lang="ts">
   import { computed, onMounted, ref, watch } from 'vue';
   import { message } from 'ant-design-vue';
-  import { api, type MapSyncProtection, type MapSyncProtectionCandidate } from '../services/api';
+  import { api, type MapSyncProtection, type MapSyncProtectionCandidate, type MapSyncProtectionDetails } from '../services/api';
   import MapSyncAllowlist from './MapSyncAllowlist.vue';
 
   const settings = ref<MapSyncProtection>();
@@ -9,7 +9,6 @@
   const loading = ref(false);
   const saving = ref(false);
   const searching = ref(false);
-  const formOpen = ref(false);
   const error = ref('');
   const previewError = ref('');
   const search = ref('');
@@ -22,7 +21,10 @@
   const rules = computed(() => settings.value?.rules ?? []);
   const filtered = computed(() => {
     const query = search.value.trim().toLowerCase();
-    return rules.value.filter((rule) => rule.toLowerCase().includes(query));
+    return rules.value.filter((rule) => {
+      const detail = settings.value?.details?.[rule];
+      return [rule, detail?.title, detail?.filename].some((value) => value?.toLowerCase().includes(query));
+    });
   });
   const pageRows = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize));
 
@@ -45,6 +47,11 @@
     return rules.value.some((item) => item.toLowerCase() === rule.toLowerCase());
   }
 
+  function candidateDetails(candidate: MapSyncProtectionCandidate): MapSyncProtectionDetails | undefined {
+    const local = candidate.matches[0];
+    return candidate.details ?? (local ? { title: local.title, filename: local.filename } : undefined);
+  }
+
   async function load() {
     loading.value = true;
     error.value = '';
@@ -61,13 +68,19 @@
 
   async function preview() {
     const query = input.value.trim();
-    if (!query || searching.value) return;
+    if (!query || searching.value || saving.value || loading.value) return;
     const request = ++previewRequest;
     searching.value = true;
     previewError.value = '';
     try {
       const matches = await api.previewMapSyncProtection(query);
-      if (request === previewRequest) candidates.value = matches;
+      if (request !== previewRequest) return;
+      const [candidate] = matches;
+      if (matches.length === 1 && candidate && ruleLabel(candidate.value) === '按文件名') {
+        await addRule(candidate);
+      } else {
+        candidates.value = matches;
+      }
     } catch (cause) {
       if (request === previewRequest) previewError.value = (cause as Error).message;
     } finally {
@@ -75,12 +88,21 @@
     }
   }
 
-  async function save(next: string[], added?: string) {
+  async function addRule(candidate: MapSyncProtectionCandidate) {
+    if (exists(candidate.value)) {
+      previewError.value = '这条规则已在保护名单中';
+      return;
+    }
+    await save([...rules.value, candidate.value], candidate.value, candidateDetails(candidate));
+  }
+
+  async function save(next: string[], added?: string, detail?: MapSyncProtectionDetails) {
     if (!settings.value || saving.value || loading.value) return;
     saving.value = true;
     error.value = '';
     try {
-      settings.value = await api.setMapSyncProtection({ rules: next, revision: settings.value.revision });
+      const details = added && detail ? { [added]: detail } : undefined;
+      settings.value = await api.setMapSyncProtection({ rules: next, revision: settings.value.revision, details });
       if (added) {
         if (search.value) {
           search.value = '';
@@ -88,7 +110,6 @@
         }
         page.value = Math.floor(settings.value.rules.indexOf(added) / pageSize) + 1;
         input.value = '';
-        formOpen.value = false;
       }
       message.success(added ? '已加入同步保护' : '已移除同步保护');
     } catch (cause) {
@@ -107,70 +128,62 @@
       <p class="m-0 text-sm text-gray-500 dark:text-gray-400">
         使用当前服务器同步时，LytVPK 会保留名单中的文件，并跳过对应的下载、替换和旧图清理。
       </p>
-      <a-button :loading="loading" :disabled="saving" @click="load">刷新</a-button>
+      <a-button :loading="loading" :disabled="saving || searching" @click="load">刷新</a-button>
     </div>
 
     <a-alert v-if="error" :message="error" type="error" show-icon />
     <template v-if="settings">
-      <div class="flex flex-wrap items-center gap-2">
-        <a-input v-model:value="search" allow-clear class="!w-full sm:!w-80" placeholder="搜索文件名或工坊 ID" aria-label="搜索保护名单" />
-        <a-button
-          type="primary"
-          :disabled="loading || saving"
-          :aria-expanded="formOpen"
-          aria-controls="map-sync-protection-form"
-          @click="formOpen = !formOpen"
-        >{{ formOpen ? '收起添加' : '添加保护' }}</a-button>
-      </div>
-
       <form
-        v-if="formOpen"
         id="map-sync-protection-form"
-        class="space-y-3 rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-gray-700 dark:bg-gray-800"
+        class="space-y-3 rounded-xl border border-gray-200 bg-gray-50 p-3 dark:border-gray-700 dark:bg-gray-800/60"
         @submit.prevent="preview"
       >
-        <label for="map-sync-protection-input" class="block text-sm font-medium">工坊 ID 或 VPK 文件名</label>
         <div class="flex gap-2">
-          <a-input id="map-sync-protection-input" v-model:value="input" placeholder="例如 3846650043 或 my-mod.vpk" />
-          <a-button html-type="submit" :loading="searching" :disabled="!input.trim() || saving">查看匹配</a-button>
+          <a-input id="map-sync-protection-input" v-model:value="input" aria-label="工坊 ID 或 VPK 文件名" placeholder="输入工坊 ID 或 VPK 文件名" :disabled="saving || loading" />
+          <a-button type="primary" html-type="submit" :loading="searching" :disabled="!input.trim() || saving || loading">添加保护</a-button>
         </div>
-        <a-alert v-if="previewError" :message="previewError" type="error" />
+        <a-alert v-if="previewError" :message="previewError" type="warning" />
         <ul v-if="candidates.length" class="m-0 list-none divide-y divide-gray-200 pl-0 dark:divide-gray-700" aria-live="polite">
           <li v-for="candidate in candidates" :key="candidate.value" class="flex flex-wrap items-center justify-between gap-2 py-2">
             <div class="min-w-0 wrap-anywhere">
-              <div class="font-medium">{{ candidate.value }}</div>
+              <div class="font-medium">{{ candidateDetails(candidate)?.title || candidateDetails(candidate)?.filename || candidate.value }}</div>
               <div class="text-xs text-gray-500 dark:text-gray-400">
-                {{ ruleLabel(candidate.value) }}
-                <template v-if="candidate.matches.length">
-                  · {{ candidate.matches.slice(0, 3).map((match) => match.filename).join('、') }}
-                  <template v-if="candidate.matches.length > 3">等 {{ candidate.matches.length }} 个文件</template>
-                </template>
-                <template v-else> · 当前服务器无匹配，可以先保存</template>
+                {{ ruleLabel(candidate.value) }} · {{ candidate.value }}
+                <template v-if="candidateDetails(candidate)?.filename && candidateDetails(candidate)?.filename !== candidate.value"> · {{ candidateDetails(candidate)?.filename }}</template>
               </div>
+              <div v-if="candidate.workshop_miss" class="mt-1 text-xs text-amber-700 dark:text-amber-300">工坊项目查不到，可能已下架。仍要按此 ID 保存？</div>
             </div>
             <a-button
-              type="primary"
-              :disabled="saving || loading || exists(candidate.value)"
-              @click="save([...rules, candidate.value], candidate.value)"
-            >{{ exists(candidate.value) ? '已保护' : '加入保护' }}</a-button>
+              :type="candidate.workshop_miss ? 'default' : 'primary'"
+              :disabled="saving || loading || searching || exists(candidate.value)"
+              @click="addRule(candidate)"
+            >{{ exists(candidate.value) ? '已保护' : candidate.workshop_miss ? '仍然保存' : candidates.length > 1 ? ruleLabel(candidate.value) + '保存' : '确认保存' }}</a-button>
           </li>
         </ul>
+        <a-button v-if="candidates.length" size="small" type="text" :disabled="saving || searching" @click="candidates = []">取消</a-button>
       </form>
 
-      <ul v-if="pageRows.length" class="m-0 list-none divide-y divide-gray-100 rounded-lg border border-gray-200 pl-0 dark:divide-gray-800 dark:border-gray-700">
-        <li v-for="rule in pageRows" :key="rule" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-          <div class="min-w-0 wrap-anywhere">
-            <div class="font-medium">{{ rule }}</div>
-            <div class="text-xs text-gray-500 dark:text-gray-400">{{ ruleLabel(rule) }}</div>
-          </div>
-          <a-button size="small" type="text" :disabled="saving || loading" :aria-label="'取消保护 ' + rule" @click="save(rules.filter((item) => item !== rule))">取消保护</a-button>
-        </li>
-      </ul>
-      <a-empty v-else :description="search.trim() ? '没有符合搜索条件的条目' : '暂未添加保护规则'" />
-
-      <div class="flex flex-wrap items-center justify-between gap-2 text-sm text-gray-500 dark:text-gray-400">
-        <span>共 {{ filtered.length }} 条</span>
-        <a-pagination v-if="filtered.length > pageSize" v-model:current="page" size="small" :total="filtered.length" :page-size="pageSize" :show-size-changer="false" />
+      <div class="overflow-hidden rounded-xl border border-gray-200 dark:border-gray-700">
+        <div v-if="rules.length" class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-3 py-2 dark:border-gray-800">
+          <span class="text-sm font-medium">已保护 <span class="ml-1 tabular-nums text-gray-500">{{ rules.length }}</span></span>
+          <a-input v-model:value="search" allow-clear class="!w-full sm:!w-72" placeholder="搜索已保护条目" aria-label="搜索保护名单" />
+        </div>
+        <ul v-if="pageRows.length" class="m-0 list-none divide-y divide-gray-100 pl-0 dark:divide-gray-800">
+          <li v-for="rule in pageRows" :key="rule" class="flex flex-wrap items-center justify-between gap-2 px-3 py-3">
+            <div class="min-w-0 wrap-anywhere">
+              <div class="font-medium">{{ settings.details?.[rule]?.title || settings.details?.[rule]?.filename || rule }}</div>
+              <div class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                {{ ruleLabel(rule) }}<template v-if="settings.details?.[rule]?.title || settings.details?.[rule]?.filename"> · {{ rule }}</template>
+                <template v-if="settings.details?.[rule]?.filename && settings.details[rule]?.filename !== rule"> · {{ settings.details[rule]?.filename }}</template>
+              </div>
+            </div>
+            <a-button size="small" type="text" :disabled="saving || loading || searching" :aria-label="'取消保护 ' + rule" @click="save(rules.filter((item) => item !== rule))">取消保护</a-button>
+          </li>
+        </ul>
+        <p v-else class="m-0 px-3 py-5 text-sm text-gray-500 dark:text-gray-400">{{ search.trim() ? '没有符合搜索条件的条目' : '暂未添加保护规则' }}</p>
+        <div v-if="filtered.length > pageSize" class="border-t border-gray-100 px-3 py-2 dark:border-gray-800">
+          <a-pagination v-model:current="page" size="small" :total="filtered.length" :page-size="pageSize" :show-size-changer="false" />
+        </div>
       </div>
 
       <a-collapse v-if="showApproval" ghost>

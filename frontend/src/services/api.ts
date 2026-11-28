@@ -555,11 +555,19 @@ export interface MapSyncCandidate {
 export interface MapSyncProtection {
   rules: string[];
   revision: number;
+  details?: Record<string, MapSyncProtectionDetails>;
+}
+
+export interface MapSyncProtectionDetails {
+  title?: string;
+  filename?: string;
 }
 
 export interface MapSyncProtectionCandidate {
   value: string;
   matches: MapSyncCandidate[];
+  details?: MapSyncProtectionDetails;
+  workshop_miss?: boolean;
 }
 
 export interface MapImportPolicy {
@@ -2332,7 +2340,7 @@ class ApiService {
   }
 
   async previewMapSyncProtection(input: string): Promise<MapSyncProtectionCandidate[]> {
-    const response = await this.postJson('/maps/sync-protection/preview', { input });
+    const response = await this.postJson('/maps/sync-protection/preview', { input, lookup_workshop: true });
     if (!response.ok) throw new Error(await this.readErrorMessage(response));
     return response.json();
   }

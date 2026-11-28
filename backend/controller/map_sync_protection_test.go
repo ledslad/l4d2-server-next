@@ -81,7 +81,7 @@ func TestMapSyncProtectionRequiresCapableClientsAndUpdatesSnapshot(t *testing.T)
 	before := parse(call(ServicePublicMaps, http.MethodGet, mapsPath, "", ""))
 
 	const update = "/maps/sync-protection/update"
-	const request = `{"rules":["private","private.vpk","001234567890","1234567890.vpk"],"revision":0}`
+	const request = `{"rules":["private","private.vpk","001234567890","1234567890.vpk"],"revision":0,"details":{"1234567890":{"title":"Reviewed campaign","filename":"campaign.vpk"}}}`
 	if response := call(SetMapSyncProtection, http.MethodPost, update, "guest", request); response.Code != http.StatusForbidden {
 		t.Fatalf("guest update: %d", response.Code)
 	}
@@ -93,6 +93,9 @@ func TestMapSyncProtectionRequiresCapableClientsAndUpdatesSnapshot(t *testing.T)
 	}
 
 	logic.LoadManagerConfig()
+	if got := logic.GetMapSyncProtection().Details["1234567890"]; got.Title != "Reviewed campaign" || got.Filename != "campaign.vpk" {
+		t.Fatalf("saved display details: %+v", got)
+	}
 	if response := call(ServicePublicMaps, http.MethodGet, mapsPath+"?sync_mode=allowlist-v1", "", ""); response.Code != http.StatusUpgradeRequired {
 		t.Fatalf("old LytVPK was allowed to sync: %d", response.Code)
 	}
@@ -104,6 +107,13 @@ func TestMapSyncProtectionRequiresCapableClientsAndUpdatesSnapshot(t *testing.T)
 	expected := []string{"1234567890", "1234567890.vpk", "private.vpk"}
 	if after.ID == before.ID || deleted.ID != after.ID || !reflect.DeepEqual(after.Rules, expected) {
 		t.Fatalf("protection snapshot: %+v; wanted rules %v and shared ID %s", after, expected, deleted.ID)
+	}
+	const editDetails = `{"rules":["1234567890","1234567890.vpk","private.vpk"],"revision":1,"details":{"1234567890":{"title":"Updated title"}}}`
+	if response := call(SetMapSyncProtection, http.MethodPost, update, "admin", editDetails); response.Code != http.StatusOK {
+		t.Fatalf("update display details: %d %s", response.Code, response.Body)
+	}
+	if updated := parse(call(ServicePublicMaps, http.MethodGet, pagePath, "", "")); updated.ID != after.ID {
+		t.Fatal("display metadata changed the public synchronization snapshot")
 	}
 	if approval := logic.GetMapSyncPolicy(); approval.Enabled || len(approval.Entries) != 0 {
 		t.Fatalf("protection updated legacy download approval: %+v", approval)

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"l4d2-manager-next/logic"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -55,7 +57,8 @@ func PreviewMapSyncProtection(c *gin.Context) {
 		return
 	}
 	var request struct {
-		Input string `json:"input"`
+		Input          string `json:"input"`
+		LookupWorkshop bool   `json:"lookup_workshop"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		FailWithError(c, http.StatusBadRequest, "请输入工坊 ID 或 VPK 文件名")
@@ -72,8 +75,10 @@ func PreviewMapSyncProtection(c *gin.Context) {
 		return
 	}
 	type option struct {
-		Value   string             `json:"value"`
-		Matches []mapSyncCandidate `json:"matches"`
+		Value        string                          `json:"value"`
+		Matches      []mapSyncCandidate              `json:"matches"`
+		Details      *logic.MapSyncProtectionDetails `json:"details,omitempty"`
+		WorkshopMiss bool                            `json:"workshop_miss,omitempty"`
 	}
 	primary := option{Value: rule, Matches: []mapSyncCandidate{}}
 	numeric := option{Value: strings.TrimSpace(request.Input) + ".vpk", Matches: []mapSyncCandidate{}}
@@ -83,6 +88,16 @@ func PreviewMapSyncProtection(c *gin.Context) {
 		}
 		if allServiceDigits(rule) && strings.EqualFold(candidate.Filename, numeric.Value) {
 			numeric.Matches = append(numeric.Matches, candidate)
+		}
+	}
+	if request.LookupWorkshop && allServiceDigits(rule) {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
+		defer cancel()
+		item, err := logic.LookupWorkshopItem(ctx, rule)
+		if err != nil || (item.Title == "" && item.Filename == "") {
+			primary.WorkshopMiss = true
+		} else {
+			primary.Details = &logic.MapSyncProtectionDetails{Title: item.Title, Filename: item.Filename}
 		}
 	}
 	options := []option{primary}
@@ -98,8 +113,9 @@ func SetMapSyncProtection(c *gin.Context) {
 		return
 	}
 	var request struct {
-		Rules    []string `json:"rules"`
-		Revision *uint64  `json:"revision"`
+		Rules    []string                                  `json:"rules"`
+		Revision *uint64                                   `json:"revision"`
+		Details  map[string]logic.MapSyncProtectionDetails `json:"details"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil || request.Rules == nil || request.Revision == nil || len(request.Rules) > maxMapSyncProtectionRules {
 		FailWithError(c, http.StatusBadRequest, "请提供有效的保护名单和版本")
@@ -117,8 +133,20 @@ func SetMapSyncProtection(c *gin.Context) {
 		}
 	}
 	slices.Sort(rules)
+	details := make(map[string]logic.MapSyncProtectionDetails)
+	for _, rule := range rules {
+		if detail, ok := request.Details[rule]; ok {
+			detail.Title = strings.TrimSpace(detail.Title)
+			detail.Filename = strings.TrimSpace(detail.Filename)
+			if len(detail.Title) > 512 || len(detail.Filename) > 512 {
+				FailWithError(c, http.StatusBadRequest, "保护条目的名称或文件名过长")
+				return
+			}
+			details[rule] = detail
+		}
+	}
 	defer LogOp(c, fmt.Sprintf("更新地图同步保护，条目=%d", len(rules)))()
-	saved, err := logic.SetMapSyncProtection(logic.MapSyncProtection{Rules: rules, Revision: *request.Revision})
+	saved, err := logic.SetMapSyncProtection(logic.MapSyncProtection{Rules: rules, Revision: *request.Revision, Details: details})
 	if errors.Is(err, logic.ErrMapSyncPolicyChanged) {
 		FailWithError(c, http.StatusConflict, "同步保护名单已被修改，请刷新后重试")
 		return

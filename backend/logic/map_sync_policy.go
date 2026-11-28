@@ -15,8 +15,14 @@ type MapSyncPolicy struct {
 }
 
 type MapSyncProtection struct {
-	Rules    []string `json:"rules"`
-	Revision uint64   `json:"revision"`
+	Rules    []string                            `json:"rules"`
+	Revision uint64                              `json:"revision"`
+	Details  map[string]MapSyncProtectionDetails `json:"details,omitempty"`
+}
+
+type MapSyncProtectionDetails struct {
+	Title    string `json:"title,omitempty"`
+	Filename string `json:"filename,omitempty"`
 }
 
 func GetMapSyncProtection() MapSyncProtection {
@@ -24,6 +30,7 @@ func GetMapSyncProtection() MapSyncProtection {
 	defer managerConfigMutex.RUnlock()
 	protection := managerConfig.MapSyncProtection
 	protection.Rules = append([]string{}, protection.Rules...)
+	protection.Details = maps.Clone(protection.Details)
 	return protection
 }
 
@@ -36,6 +43,15 @@ func SetMapSyncProtection(protection MapSyncProtection) (MapSyncProtection, erro
 	}
 	protection.Revision++
 	protection.Rules = slices.Clone(protection.Rules)
+	details := make(map[string]MapSyncProtectionDetails)
+	for _, rule := range protection.Rules {
+		if detail, ok := protection.Details[rule]; ok {
+			details[rule] = detail
+		} else if detail, ok := previous.Details[rule]; ok {
+			details[rule] = detail
+		}
+	}
+	protection.Details = details
 	managerConfig.MapSyncProtection = protection
 	if err := saveManagerConfig(); err != nil {
 		managerConfig.MapSyncProtection = previous

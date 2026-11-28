@@ -2,6 +2,7 @@ package logic
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -123,12 +124,33 @@ func ParseWorkshopID(workshopURL string) (string, error) {
 }
 
 func fetchWorkshopDetails(ids []string) ([]WorkshopDownloadItem, error) {
+	return fetchWorkshopDetailsWithContext(context.Background(), ids)
+}
+
+// LookupWorkshopItem resolves a single item without requiring a download URL
+// or expanding child items.
+func LookupWorkshopItem(ctx context.Context, id string) (WorkshopDownloadItem, error) {
+	items, err := fetchWorkshopDetailsWithContext(ctx, []string{id})
+	if err != nil {
+		return WorkshopDownloadItem{}, err
+	}
+	for _, item := range items {
+		if item.PublishedFileID == id && item.Result == 1 {
+			item.Title = strings.TrimSpace(item.Title)
+			item.Filename = cleanWorkshopFilename(item.Filename)
+			return item, nil
+		}
+	}
+	return WorkshopDownloadItem{}, fmt.Errorf("未找到工坊项目 %s", id)
+}
+
+func fetchWorkshopDetailsWithContext(ctx context.Context, ids []string) ([]WorkshopDownloadItem, error) {
 	payload, err := json.Marshal(ids)
 	if err != nil {
 		return nil, err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, workshopParseAPIURL, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, workshopParseAPIURL, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
