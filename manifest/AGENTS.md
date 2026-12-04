@@ -27,7 +27,7 @@ manifest/
     └── start_manager.bat        # Windows 环境变量模板 + 崩溃重启循环
 
 .github/workflows/
-├── manager-image.yml            # v* 标签：管理器镜像
+├── manager-image.yml            # v* 标签 / 手动补发：管理器镜像
 ├── windows-release.yml          # v* 标签：Windows ZIP/Release
 └── l4d2-image.yml               # workflow_dispatch：游戏服镜像
 ```
@@ -64,7 +64,7 @@ manifest/
 | Linux 单实例模板 | `install/install.sh` | 兼容路径，功能较少 |
 | Linux 多实例 | `install/manage.sh` | 配置、端口检测、Compose 生成、镜像更新、实例管理 |
 | Windows 启动 | `boot/start_manager.bat` | 发布 ZIP 中的用户可编辑模板 |
-| 镜像发布 | `.github/workflows/manager-image.yml`、`.github/workflows/l4d2-image.yml` | Docker Hub 元数据、Buildx cache |
+| 镜像发布 | `.github/workflows/manager-image.yml`、`.github/workflows/l4d2-image.yml` | 镜像仓库、版本标签、Buildx cache |
 | Windows Release | `.github/workflows/windows-release.yml` | 前端 → Windows Go 二进制 → 资源打包 |
 
 ## MULTI-INSTANCE MANAGER
@@ -108,7 +108,7 @@ manifest/
 ## CI/CD
 
 - 推送 `v*` 标签同时触发 `manager-image.yml` 和 `windows-release.yml`。
-- 管理器镜像发布 `latest` 和标签版本，并把标签通过 `-X l4d2-manager-next/consts.Version=...` 注入。
+- 管理器镜像在社区仓库发布到 GHCR，在上游仓库发布到 Docker Hub/CNB。标签推送更新对应版本和 `latest`，手动补发默认只更新指定版本。镜像通过 `-X l4d2-manager-next/consts.Version=...` 注入版本。
 - Windows workflow 使用 Node 20、由 `backend/go.mod` 指定的 Go 1.26.10，先生成 `backend/static/`，再交叉编译 amd64，并打包二进制、xdb、`preset.yaml`、`plugins/`、`static/` 和启动脚本。本地保留定制预设，合并上游时需要检查对应插件是否仍存在。
 - `l4d2-image.yml` 只允许手动触发，发布 `latest` 和时间戳标签。
 - 管理器 workflow 在构建前把 `plugins/` 时间戳归一为 2020-01-01，以稳定 Docker 缓存。

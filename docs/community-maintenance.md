@@ -10,13 +10,23 @@
 
 ## 部署本分支及补齐插件
 
-1. 按[构建与开发](development/build.md)构建前端和管理器，或构建 `manifest/docker/manager.Dockerfile`。容器只具备面板功能时仍可管理地图及配置；缺少插件平台时不能直接运行 SourceMod 插件或套用整套插件预设。Docker 构建会提示未发现完整运行包。
+1. 拉取下文的社区管理器镜像，或按[构建与开发](development/build.md)自行构建。容器只具备面板功能时仍可管理地图及配置；缺少插件平台时不能直接运行 SourceMod 插件或套用整套插件预设。Docker 构建会提示未发现完整运行包。
 2. 从 [SourceMod](https://www.sourcemod.net/) 和 [Metamod:Source](https://www.sourcemm.net/) 官方项目获取适合 L4D2 的平台，核对版本、校验值、许可证和对应源码。若使用上面固定上游快照中的某个插件包，先检查该组件自己的版权、许可、所需扩展及对应源码，不要把整个 `plugins/` 目录统一改标为 AGPL。SourceMod 的 GPL v3 及 Valve 链接例外、插件各自的许可证均须保留；不清楚许可或找不到对应源码的组件不应重新打包发布。
 3. 将完成核验的运行文件放入本地独立插件库，每个包保持 `包名/left4dead2/addons/...` 和 `包名/left4dead2/cfg/...` 的原结构。可参考固定快照的目录布局；也可按[插件 ZIP 规范](operations/plugin-package.md)通过面板导入。不要把个人服务器运行目录、授权数据库或管理员配置当作插件模板上传。
 4. 原生部署通过 `L4D2_PLUGIN_STORE_PATH` 指向该插件库。Docker 可将本地插件库挂载到 `/plugins`，并设置 `L4D2_PLUGIN_STORE_PATH=/plugins`；插件库需要允许管理器写入自身插件状态。已有数据卷可能覆盖镜像中的 `/plugins`，升级时应检查实际挂载目录。
 5. 在面板先启用匹配系统的插件平台，再按依赖启用 left4dhooks 等组件，最后逐个启用所需插件。重启游戏服前安排停机时间。用游戏控制台或 RCON 执行 `meta version`、`sm version` 和 `sm plugins list` 确认平台及插件确实加载，查看 `addons/sourcemod/logs/` 的错误日志。只有源码或预设文件存在不能作为安装完成依据。
 
-仓库内一键安装脚本默认镜像仍是原作者的 `laoyutang/l4d2-pure` 和 `laoyutang/l4d2-manager-next`。它们属于上游发行渠道，不会包含本分支的新功能。要使用本分支，须自行构建管理器镜像并调整部署 Compose 的 manager 镜像；先保留数据卷和配置备份，勿将更新面板源码等同于重装游戏服。
+仓库内一键安装脚本默认镜像仍是原作者的 `laoyutang/l4d2-pure` 和 `laoyutang/l4d2-manager-next`。它们属于上游发行渠道，不会包含本分支的新功能。使用本分支时，先备份数据卷和配置，再将 Compose 的管理器服务镜像改为选定的社区版标签。
+
+## 社区管理器镜像
+
+社区仓库将管理器镜像发布到 `ghcr.io/ledslad/l4d2-manager-next`。生产部署可固定到发行标签，例如：
+
+```bash
+docker pull ghcr.io/ledslad/l4d2-manager-next:v1.16.6-community.20261204
+```
+
+推送 `v*` 标签会发布对应版本和 `latest`。补发现有发行版时，在 GitHub Actions 的 **Build and Push Manager Image** 中选择默认分支，填写已有版本的 `release_tag`。`publish_latest` 默认关闭，补发会检出指定标签的源码，只更新该版本的镜像。社区仓库通过 Actions 的 `GITHUB_TOKEN` 写入 GHCR。
 
 ## 合并上游与公开同步
 

@@ -4,25 +4,63 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to build
+        required: true
+        type: string
+      publish_latest:
+        description: Also update the latest image tag
+        default: false
+        type: boolean
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
 
     steps:
-      - name: Checkout repository
+      - name: Resolve release tag
+        id: release
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          if [[ "$REQUESTED_TAG" != v* || ! "$REQUESTED_TAG" =~ ^[a-zA-Z0-9_.-]{2,128}$ ]]; then
+            echo "Expected an existing v-prefixed release tag" >&2
+            exit 1
+          fi
+          echo "tag=$REQUESTED_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release source
+        id: checkout
         uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Login to DockerHub
+      - name: Login to GitHub Container Registry
+        if: github.repository != 'LaoYutang/l4d2-server-next'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to Docker Hub
+        if: github.repository == 'LaoYutang/l4d2-server-next'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
       - name: Login to CNB
+        if: github.repository == 'LaoYutang/l4d2-server-next'
         uses: docker/login-action@v4
         with:
           registry: docker.cnb.cool
@@ -34,17 +72,23 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: |
-            laoyutang/l4d2-manager-next
-            docker.cnb.cool/laoyutang/l4d2-manager-next
+            ghcr.io/${{ github.repository_owner }}/l4d2-manager-next,enable=${{ github.repository != 'LaoYutang/l4d2-server-next' }}
+            laoyutang/l4d2-manager-next,enable=${{ github.repository == 'LaoYutang/l4d2-server-next' }}
+            docker.cnb.cool/laoyutang/l4d2-manager-next,enable=${{ github.repository == 'LaoYutang/l4d2-server-next' }}
+          flavor: latest=false
           tags: |
-            type=raw,value=latest
-            type=ref,event=tag
+            type=raw,value=latest,enable=${{ github.event_name == 'push' || inputs.publish_latest }}
+            type=raw,value=${{ steps.release.outputs.tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.checkout.outputs.commit }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
       - name: Normalize plugins timestamp
         run: |
           find ./plugins -exec touch -t 202001010000 {} +
 
       - name: Build Manager and Push Docker image
+        id: push
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -52,10 +96,9 @@ jobs:
           push: true
           # CNB docker 制品库不接受 buildx 默认生成的 attestation manifest
           provenance: false
-          sbom: false
           tags: ${{ steps.meta-manager.outputs.tags }}
           labels: ${{ steps.meta-manager.outputs.labels }}
           build-args: |
-            VERSION=${{ github.ref_name }}
+            VERSION=${{ steps.release.outputs.tag }}
           cache-from: type=gha,scope=manager-global-cache
           cache-to: type=gha,mode=max,scope=manager-global-cache
