@@ -4,7 +4,9 @@ export function formatMapUploadTime(value: string | null): string {
   if (!value) return '历史地图 · 无上传时间，不自动清理';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '上传时间异常，不自动清理';
-  return `上传于 ${date.toLocaleString('zh-CN', { hour12: false })}`;
+  return `导入 ${date.toLocaleString('zh-CN', {
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+  })}`;
 }
 
 export function mapDeleteSummary(result: MapDeleteResult): string {

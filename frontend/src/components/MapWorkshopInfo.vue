@@ -49,10 +49,10 @@
     <span class="map-copy">
       <strong :title="displayTitle">{{ displayTitle }}</strong>
       <span v-if="loading">读取中...</span>
-      <template v-else>
+      <span v-else class="map-byline">
         <span v-if="workshop?.author" :title="`作者：${workshop.author}`">作者：{{ workshop.author }}</span>
-        <span v-if="name !== displayTitle" :title="name">{{ name }}</span>
-      </template>
+        <span v-if="name !== displayTitle" class="map-filename" :title="name">{{ name }}</span>
+      </span>
     </span>
   </button>
   <div v-else class="workshop-detail">
@@ -97,16 +97,29 @@
   .map-main:disabled { cursor: default; }
   .map-main:focus-visible { outline: 2px solid #1677ff; outline-offset: 4px; border-radius: 5px; }
   .map-preview {
-    width: 64px; height: 42px; flex: 0 0 64px; overflow: hidden;
+    width: 64px; height: 44px; flex: 0 0 64px; overflow: hidden;
     border: 1px solid rgba(148, 163, 184, .28); border-radius: 5px;
     display: grid; place-items: center; background: rgba(148, 163, 184, .1);
     color: #d97706; font-size: 10px; font-weight: 700;
   }
   .map-preview img { width: 100%; height: 100%; object-fit: cover; }
   .map-copy { min-width: 0; flex: 1 1 auto; overflow: hidden; }
-  .map-copy strong, .map-copy > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .map-copy strong { margin-bottom: 4px; font-size: 14px; }
+  .map-copy strong {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
+    font-size: 14px;
+    line-height: 1.4;
+  }
   .map-copy > span { color: var(--ant-color-text-secondary, #6b7280); font-size: 12px; }
+  :global(.dark .map-catalog-table .map-copy > span) { color: #94a3b8; }
+  .map-byline { display: flex; gap: 8px; margin-top: 3px; }
+  .map-byline > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .map-byline > span:not(.map-filename) { flex: 0 0 auto; max-width: 68%; }
+  .map-byline > span:only-child { max-width: 100%; }
+  .map-byline > span + .map-filename { opacity: .8; }
   .detail-summary { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 20px; }
   .detail-preview {
     width: 100%; aspect-ratio: 16 / 9; overflow: hidden;

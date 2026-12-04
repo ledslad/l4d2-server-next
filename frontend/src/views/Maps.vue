@@ -278,10 +278,12 @@
 
   const mapColumns = [
     { title: '地图名称', dataIndex: 'name', key: 'name' },
-    { title: '游玩进度', key: 'progress', width: 205 },
-    { title: '最近下载', key: 'downloaded', width: 135 },
-    { title: '大小', dataIndex: 'size', key: 'size', width: 100 },
-    { title: '操作', key: 'action', width: 290, align: 'right' as const },
+    { title: '游玩进度', key: 'progress', width: 104 },
+    { title: '类型', key: 'type', width: 90 },
+    { title: '依赖于', key: 'dependency', width: 142 },
+    { title: '最近下载', key: 'downloaded', width: 150 },
+    { title: '大小', dataIndex: 'size', key: 'size', width: 90 },
+    { title: '操作', key: 'action', width: 212, align: 'right' as const },
   ];
 
   const mapDetailChapterColumns = [
@@ -397,6 +399,11 @@
     if (scriptOverridesInspection?.status !== 'detected') return 0;
     return scriptOverridesInspection.files?.length || 0;
   };
+  const hasMapInspectionWarnings = (name: string) =>
+    getMissingDictionaryChapters(name).length > 0 ||
+    hasDictionaryInspectionError(name) ||
+    getGlobalScriptCount(name) > 0 ||
+    getScriptOverrideCount(name) > 0;
 
   const getChapterDisplayName = (chapter: MapDictionaryChapterInspection) => {
     const campaignTitle = chapter.campaign_title?.trim();
@@ -550,7 +557,7 @@
             class="map-catalog-table"
             table-layout="fixed"
             :row-selection="{ selectedRowKeys: selectedRowKeys, onChange: onSelectChange }"
-            :scroll="{ x: 900 }"
+            :scroll="{ x: 1120 }"
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'name'">
@@ -565,151 +572,131 @@
                     @details="openMapDetail(record.name)"
                     @image-error="markPreviewFailed"
                   />
-                  <div class="mt-1 flex flex-wrap items-center gap-1 text-xs text-gray-500">
-                    <a-tag v-if="getMapSummaryChapterCount(record.name) > 0" color="blue" class="!m-0">地图包</a-tag>
-                    <a-tag v-else-if="mapPackages[record.name]?.dependency_of?.length" color="purple" class="!m-0">依赖包</a-tag>
-                    <a-tag v-if="record.locked" color="gold" class="!m-0"><LockOutlined /> 已锁定</a-tag>
-                    <span :title="record.uploaded_at || '旧地图没有导入时间记录'">{{ formatMapUploadTime(record.uploaded_at) }}</span>
-                    <span v-if="record.error" class="text-amber-600 dark:text-amber-400">{{ record.error }}</span>
-                  </div>
-                  <div v-if="mapPackages[record.name]?.dependency_of?.length" class="mt-1 break-words text-xs text-gray-500">
-                    依赖归属
-                    <button
-                      v-for="parent in mapPackages[record.name]?.dependency_of"
-                      :key="parent.name"
-                      type="button"
-                      class="ml-1 text-blue-600 hover:underline dark:text-blue-400"
-                      @click="openMapDetail(parent.name)"
-                    >{{ parent.title }}</button>
-                  </div>
-                  <span
-                    v-if="!isMapSummaryLoading(record.name) && getMapSummaryError(record.name) && !mapPackages[record.name]?.dependency_of?.length"
-                    class="text-xs text-gray-400 dark:text-gray-500"
-                    :title="getMapSummaryError(record.name)"
-                  >
-                    未识别
-                  </span>
                   <div
-                    v-if="!isMapSummaryLoading(record.name)"
-                    class="mt-1 flex max-w-full flex-wrap gap-1"
+                    v-if="record.locked || record.error || (!isMapSummaryLoading(record.name) && hasMapInspectionWarnings(record.name))"
+                    class="map-warnings"
                   >
-                    <a-popover
-                      v-if="getMissingDictionaryChapters(record.name).length > 0"
-                      title="缺失字典的章节"
-                      trigger="click"
-                      placement="bottomLeft"
-                      overlayClassName="map-inspection-popover"
-                      :getPopupContainer="getBody"
-                    >
-                      <template #content>
-                        <div class="map-inspection-list" role="list">
-                          <div
-                            v-for="chapter in getMissingDictionaryChapters(record.name)"
-                            :key="chapter.bsp_path"
-                            class="map-inspection-item"
-                            role="listitem"
-                          >
-                            <div class="map-inspection-primary">
-                              {{ getChapterDisplayName(chapter) }}
-                            </div>
-                            <div
-                              v-if="getChapterDisplayCode(chapter)"
-                              class="map-inspection-secondary"
-                            >
-                              {{ getChapterDisplayCode(chapter) }}
-                            </div>
-                          </div>
-                        </div>
-                      </template>
-                      <a-tag
-                        color="red"
-                        class="clickable-risk-tag"
-                        role="button"
-                        tabindex="0"
-                        @keydown.enter.prevent.stop="activatePopoverTag"
-                        @keydown.space.prevent.stop="activatePopoverTag"
+                    <a-tag v-if="record.locked" color="gold" class="!m-0"><LockOutlined /> 已锁定</a-tag>
+                    <span v-if="record.error" class="text-amber-600 dark:text-amber-400">{{ record.error }}</span>
+                    <template v-if="!isMapSummaryLoading(record.name)">
+                      <a-popover
+                        v-if="getMissingDictionaryChapters(record.name).length > 0"
+                        title="缺失字典的章节"
+                        trigger="click"
+                        placement="bottomLeft"
+                        overlayClassName="map-inspection-popover"
+                        :getPopupContainer="getBody"
                       >
-                        字典缺失 {{ getMissingDictionaryChapters(record.name).length }}
-                      </a-tag>
-                    </a-popover>
-
-                    <a-popover
-                      v-if="hasDictionaryInspectionError(record.name)"
-                      title="字典检测异常"
-                      trigger="click"
-                      placement="bottomLeft"
-                      overlayClassName="map-inspection-popover"
-                      :getPopupContainer="getBody"
-                    >
-                      <template #content>
-                        <div
-                          v-if="getUnreadableDictionaryChapters(record.name).length > 0"
-                          class="map-inspection-list"
-                          role="list"
-                        >
-                          <div
-                            v-for="chapter in getUnreadableDictionaryChapters(record.name)"
-                            :key="chapter.bsp_path"
-                            class="map-inspection-item"
-                            role="listitem"
-                          >
-                            <div class="map-inspection-primary">{{ chapter.bsp_path }}</div>
-                            <div class="map-inspection-secondary">
-                              {{ chapter.message || '无法解析 BSP' }}
+                        <template #content>
+                          <div class="map-inspection-list" role="list">
+                            <div
+                              v-for="chapter in getMissingDictionaryChapters(record.name)"
+                              :key="chapter.bsp_path"
+                              class="map-inspection-item"
+                              role="listitem"
+                            >
+                              <div class="map-inspection-primary">
+                                {{ getChapterDisplayName(chapter) }}
+                              </div>
+                              <div
+                                v-if="getChapterDisplayCode(chapter)"
+                                class="map-inspection-secondary"
+                              >
+                                {{ getChapterDisplayCode(chapter) }}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                        <div v-else class="map-inspection-empty">
-                          无法解析 VPK 目录或 BSP 内容。
-                        </div>
-                      </template>
+                        </template>
+                        <a-tag
+                          color="red"
+                          class="clickable-risk-tag"
+                          role="button"
+                          tabindex="0"
+                          @keydown.enter.prevent.stop="activatePopoverTag"
+                          @keydown.space.prevent.stop="activatePopoverTag"
+                        >
+                          字典缺失 {{ getMissingDictionaryChapters(record.name).length }}
+                        </a-tag>
+                      </a-popover>
+
+                      <a-popover
+                        v-if="hasDictionaryInspectionError(record.name)"
+                        title="字典检测异常"
+                        trigger="click"
+                        placement="bottomLeft"
+                        overlayClassName="map-inspection-popover"
+                        :getPopupContainer="getBody"
+                      >
+                        <template #content>
+                          <div
+                            v-if="getUnreadableDictionaryChapters(record.name).length > 0"
+                            class="map-inspection-list"
+                            role="list"
+                          >
+                            <div
+                              v-for="chapter in getUnreadableDictionaryChapters(record.name)"
+                              :key="chapter.bsp_path"
+                              class="map-inspection-item"
+                              role="listitem"
+                            >
+                              <div class="map-inspection-primary">{{ chapter.bsp_path }}</div>
+                              <div class="map-inspection-secondary">
+                                {{ chapter.message || '无法解析 BSP' }}
+                              </div>
+                            </div>
+                          </div>
+                          <div v-else class="map-inspection-empty">
+                            无法解析 VPK 目录或 BSP 内容。
+                          </div>
+                        </template>
+                        <a-tag
+                          color="orange"
+                          class="clickable-risk-tag"
+                          role="button"
+                          tabindex="0"
+                          @keydown.enter.prevent.stop="activatePopoverTag"
+                          @keydown.space.prevent.stop="activatePopoverTag"
+                        >
+                          字典检测异常
+                        </a-tag>
+                      </a-popover>
+
                       <a-tag
+                        v-if="getGlobalScriptCount(record.name) > 0"
                         color="orange"
                         class="clickable-risk-tag"
                         role="button"
                         tabindex="0"
-                        @keydown.enter.prevent.stop="activatePopoverTag"
-                        @keydown.space.prevent.stop="activatePopoverTag"
+                        @click="openGlobalScripts(record.name)"
+                        @keydown.enter.prevent.stop="openGlobalScripts(record.name)"
+                        @keydown.space.prevent.stop="openGlobalScripts(record.name)"
                       >
-                        字典检测异常
+                        存在全局脚本 {{ getGlobalScriptCount(record.name) }}
                       </a-tag>
-                    </a-popover>
 
-                    <a-tag
-                      v-if="getGlobalScriptCount(record.name) > 0"
-                      color="orange"
-                      class="clickable-risk-tag"
-                      role="button"
-                      tabindex="0"
-                      @click="openGlobalScripts(record.name)"
-                      @keydown.enter.prevent.stop="openGlobalScripts(record.name)"
-                      @keydown.space.prevent.stop="openGlobalScripts(record.name)"
-                    >
-                      存在全局脚本 {{ getGlobalScriptCount(record.name) }}
-                    </a-tag>
-
-                    <a-tag
-                      v-if="getScriptOverrideCount(record.name) > 0"
-                      color="red"
-                      class="clickable-risk-tag"
-                      role="button"
-                      tabindex="0"
-                      @click="openScriptOverrides(record.name)"
-                      @keydown.enter.prevent.stop="openScriptOverrides(record.name)"
-                      @keydown.space.prevent.stop="openScriptOverrides(record.name)"
-                    >
-                      脚本覆盖 {{ getScriptOverrideCount(record.name) }}
-                    </a-tag>
+                      <a-tag
+                        v-if="getScriptOverrideCount(record.name) > 0"
+                        color="red"
+                        class="clickable-risk-tag"
+                        role="button"
+                        tabindex="0"
+                        @click="openScriptOverrides(record.name)"
+                        @keydown.enter.prevent.stop="openScriptOverrides(record.name)"
+                        @keydown.space.prevent.stop="openScriptOverrides(record.name)"
+                      >
+                        脚本覆盖 {{ getScriptOverrideCount(record.name) }}
+                      </a-tag>
+                    </template>
                   </div>
                 </div>
               </template>
               <template v-else-if="column.key === 'progress'">
-                <div v-if="currentGame && currentGame.filename === record.name" class="text-xs">
+                <div v-if="currentGame && currentGame.filename === record.name" class="map-progress">
                   <a-tag :color="playStatusColors.playing">游玩中 {{ currentGame.index }}/{{ currentGame.total }}</a-tag>
                   <span>已完成 {{ currentGame.completed }} 关</span>
                 </div>
                 <template v-else>
-                  <div v-for="progress in mapSummaries[record.name]?.play_progress" :key="progress.first_map" class="text-xs">
+                  <div v-for="progress in mapSummaries[record.name]?.play_progress" :key="progress.first_map" class="map-progress">
                     <a-tag :color="progress.status === 'playing' ? 'default' : playStatusColors[progress.status]">
                       {{ progress.status === 'playing' ? '最近游玩' : playStatusLabels[progress.status] || progress.status }}
                     </a-tag>
@@ -718,14 +705,40 @@
                   <span v-if="!mapSummaries[record.name]?.play_progress?.length" class="text-gray-500">—</span>
                 </template>
               </template>
+              <template v-else-if="column.key === 'type'">
+                <a-tag v-if="mapPackages[record.name]?.dependency_of?.length" color="geekblue" class="!m-0">依赖包</a-tag>
+                <a-tag v-else-if="getMapSummaryChapterCount(record.name) > 0" color="blue" class="!m-0">地图包</a-tag>
+                <span
+                  v-else-if="!isMapSummaryLoading(record.name) && getMapSummaryError(record.name)"
+                  class="map-secondary"
+                  :title="getMapSummaryError(record.name)"
+                >未识别</span>
+                <span v-else class="map-secondary">—</span>
+              </template>
+              <template v-else-if="column.key === 'dependency'">
+                <div v-if="mapPackages[record.name]?.dependency_of?.length" class="map-dependencies">
+                  <button
+                    v-for="parent in mapPackages[record.name]?.dependency_of"
+                    :key="parent.name"
+                    type="button"
+                    class="map-dependency text-blue-600 hover:underline dark:text-blue-400"
+                    :title="parent.title"
+                    @click="openMapDetail(parent.name)"
+                  >{{ parent.title }}</button>
+                </div>
+                <span v-else class="map-secondary">—</span>
+              </template>
               <template v-else-if="column.key === 'downloaded'">
-                {{ formatMapTime(mapSummaries[record.name]?.downloaded_at) }}
+                <div class="map-timestamp" :title="formatMapUploadTime(record.uploaded_at)">
+                  <span>{{ formatMapTime(mapSummaries[record.name]?.downloaded_at) }}</span>
+                  <span class="map-secondary">{{ record.uploaded_at ? formatMapUploadTime(record.uploaded_at) : '历史地图' }}</span>
+                </div>
               </template>
               <template v-else-if="column.key === 'size'">
                 <span class="text-xs text-gray-500 dark:text-gray-400">{{ record.size }}</span>
               </template>
               <template v-else-if="column.key === 'action'">
-                <a-space :size="6" class="map-catalog-actions">
+                <a-space :size="2" class="map-catalog-actions">
                   <a-button
                     size="small"
                     type="text"
@@ -786,7 +799,6 @@
                     :aria-label="`${record.locked ? '解锁' : '锁定'} ${record.name}`"
                   >
                     <template #icon><UnlockOutlined v-if="record.locked" /><LockOutlined v-else /></template>
-                    <span class="hidden sm:inline">{{ record.locked ? '解锁' : '锁定' }}</span>
                   </a-button>
                   <a-button
                     size="small"
@@ -976,11 +988,72 @@
 </template>
 
 <style scoped>
-  :deep(.map-catalog-table .ant-table-thead > tr > th) { font-size: 12px; }
-  :deep(.map-catalog-table .ant-table-tbody > tr > td) { height: 76px; }
-  :deep(.map-catalog-actions) { width: 100%; justify-content: flex-end; }
+  .map-catalog-table :deep(.ant-table) {
+    overflow: hidden;
+    border: 1px solid var(--ant-color-border-secondary, #dce2ea);
+    border-radius: 8px;
+  }
+
+  :global(.dark .map-catalog-table .ant-table) { border-color: #334155; }
+
+  .map-catalog-table :deep(.ant-table-thead > tr > th) {
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .map-catalog-table :deep(.ant-table-thead > tr > th),
+  .map-catalog-table :deep(.ant-table-tbody > tr > td) {
+    padding: 10px;
+  }
+
+  .map-catalog-table :deep(.ant-table-tbody > tr:last-child > td) {
+    border-bottom: 0;
+  }
+
+  .map-catalog-table :deep(.ant-table-pagination) {
+    padding-inline: 12px;
+  }
+
+  .map-warnings {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin-top: 6px;
+    padding-inline-start: 76px;
+    font-size: 12px;
+  }
+
+  .map-progress,
+  .map-timestamp,
+  .map-dependencies {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    min-width: 0;
+    font-size: 12px;
+  }
+
+  .map-progress + .map-progress { margin-top: 6px; }
+  .map-progress :deep(.ant-tag) { margin: 0; }
+  .map-timestamp { white-space: nowrap; }
+  .map-timestamp > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .map-secondary { color: var(--ant-color-text-secondary, #6b7280); }
+  :global(.dark .map-catalog-table .map-secondary) { color: #94a3b8; }
+
+  .map-dependency {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+  }
+
+  :deep(.map-catalog-actions) { justify-content: flex-end; }
   :deep(.map-catalog-actions .ant-btn) {
-    width: 32px; height: 32px; padding: 0;
+    width: 30px; height: 32px; padding: 0;
     display: inline-flex; align-items: center; justify-content: center;
   }
 
@@ -1017,6 +1090,8 @@
   }
 
   @media (max-width: 639px) {
+    .map-warnings { padding-inline-start: 64px; }
+
     .map-load-alert {
       flex-wrap: wrap;
       row-gap: 0.75rem;
@@ -1038,12 +1113,8 @@
     }
   }
 
-  @media (max-width: 1023px) {
-    .maps-list :deep(.ant-table-tbody .ant-btn) {
-      min-height: 2.5rem;
-      min-width: 2.5rem;
-      height: auto;
-    }
+  @media (pointer: coarse) {
+    :deep(.map-catalog-actions .ant-btn) { min-height: 44px; }
   }
 
   :deep(.clickable-risk-tag) {
