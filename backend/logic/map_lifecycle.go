@@ -65,6 +65,7 @@ func (record *MapLifecycleRecord) UnmarshalJSON(data []byte) error {
 }
 
 type MapLifecycleItem struct {
+	Title      string     `json:"title,omitempty"`
 	Name       string     `json:"name"`
 	ID         string     `json:"id"`
 	Revision   string     `json:"revision"`

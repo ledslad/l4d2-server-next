@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"l4d2-manager-next/logic"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -14,6 +15,13 @@ func ListMapLifecycle(c *gin.Context) {
 	if err != nil {
 		FailWithError(c, http.StatusInternalServerError, "读取地图状态失败: %v", err)
 		return
+	}
+	for index, item := range items {
+		if !item.Missing {
+			if meta, err := logic.LoadMapWorkshopMeta(item.Name); err == nil && meta != nil {
+				items[index].Title = strings.TrimSpace(meta.Title)
+			}
+		}
 	}
 	c.JSON(http.StatusOK, items)
 }

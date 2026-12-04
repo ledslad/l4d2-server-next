@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ type MapPackageReference struct {
 }
 
 type MapPackageRelations struct {
+	HasChapters  bool                  `json:"has_chapters"`
 	DependencyOf []MapPackageReference `json:"dependency_of,omitempty"`
 	Dependencies []MapPackageReference `json:"dependencies,omitempty"`
 }
@@ -194,6 +196,12 @@ func classifyMapPackages(summaries map[string]MapSummary, required map[string][]
 				continue
 			}
 			for _, child := range byID[id] {
+				// When Workshop lists both directions, show the chapter-bearing
+				// campaign as the owner of its companion resource pack.
+				if summary.ChapterCount == 0 && summaries[child].ChapterCount > 0 &&
+					slices.Contains(required[id], summary.Workshop.WorkshopID) {
+					continue
+				}
 				link(name, child)
 			}
 		}
@@ -219,7 +227,9 @@ func classifyMapPackages(summaries map[string]MapSummary, required map[string][]
 			}
 		}
 	}
-	for _, relations := range result {
+	for name, relations := range result {
+		relations.HasChapters = summaries[name].ChapterCount > 0
+		result[name] = relations
 		for _, entries := range [][]MapPackageReference{relations.DependencyOf, relations.Dependencies} {
 			sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 		}

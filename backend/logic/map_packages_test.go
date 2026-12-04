@@ -46,15 +46,15 @@ func TestClassifyMapPackages(t *testing.T) {
 	}
 	result := classifyMapPackages(summaries, map[string][]string{
 		"1000000001": {"1000000001", "1000000002", "1000000003", "1000000003", "1000000099"},
-		"1000000002": {"1000000003"},
+		"1000000002": {"1000000001", "1000000003"},
 		"1000000003": {"1000000001"},
 	})
 	want := map[string]MapPackageRelations{
-		"campaign.vpk":  {Dependencies: []MapPackageReference{{"another.vpk", "Another"}, {"resources.vpk", "Resources"}}, DependencyOf: []MapPackageReference{{"resources.vpk", "Resources"}}},
-		"another.vpk":   {Dependencies: []MapPackageReference{{"resources.vpk", "Resources"}}, DependencyOf: []MapPackageReference{{"campaign.vpk", "Campaign"}}},
-		"resources.vpk": {DependencyOf: []MapPackageReference{{"another.vpk", "Another"}, {"campaign.vpk", "Campaign"}}, Dependencies: []MapPackageReference{{"campaign.vpk", "Campaign"}}},
+		"campaign.vpk":  {HasChapters: true, Dependencies: []MapPackageReference{{"another.vpk", "Another"}, {"resources.vpk", "Resources"}}, DependencyOf: []MapPackageReference{{"another.vpk", "Another"}}},
+		"another.vpk":   {HasChapters: true, Dependencies: []MapPackageReference{{"campaign.vpk", "Campaign"}, {"resources.vpk", "Resources"}}, DependencyOf: []MapPackageReference{{"campaign.vpk", "Campaign"}}},
+		"resources.vpk": {DependencyOf: []MapPackageReference{{"another.vpk", "Another"}, {"campaign.vpk", "Campaign"}}},
 		"split1.vpk":    {DependencyOf: []MapPackageReference{{"split2.vpk", "Split (Part 2 of 2)"}}},
-		"split2.vpk":    {Dependencies: []MapPackageReference{{"split1.vpk", "Split (Part 1 of 2)"}}},
+		"split2.vpk":    {HasChapters: true, Dependencies: []MapPackageReference{{"split1.vpk", "Split (Part 1 of 2)"}}},
 	}
 	if !reflect.DeepEqual(result, want) {
 		t.Fatalf("got %#v, want %#v", result, want)
@@ -133,7 +133,7 @@ func TestGetMapPackageRelationsUsesDawnsDeceptionWorkshopDirection(t *testing.T)
 	got, err := GetMapPackageRelations(context.Background())
 	want := map[string]MapPackageRelations{
 		part1 + ".vpk": {Dependencies: []MapPackageReference{{part2 + ".vpk", title2}}},
-		part2 + ".vpk": {DependencyOf: []MapPackageReference{{part1 + ".vpk", title1}}},
+		part2 + ".vpk": {HasChapters: true, DependencyOf: []MapPackageReference{{part1 + ".vpk", title1}}},
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v, %v, want %#v", got, err, want)

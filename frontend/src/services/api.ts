@@ -496,6 +496,7 @@ export interface MapPackageReference {
 }
 
 export interface MapPackageRelations {
+  has_chapters?: boolean;
   dependency_of?: MapPackageReference[];
   dependencies?: MapPackageReference[];
 }
@@ -505,6 +506,7 @@ export interface MapSummaryResponse {
 }
 
 export interface MapLifecycleItem {
+  title?: string;
   name: string;
   id: string;
   revision: string;

@@ -1,11 +1,12 @@
 <script setup lang="ts">
-  import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, onActivated, onDeactivated, h, watch, reactive } from 'vue';
+  import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, onActivated, onDeactivated, h, watch } from 'vue';
   defineOptions({ name: 'Maps' });
   import {
     api,
     type MapDictionaryChapterInspection,
     type MapMissionCampaign,
     type MapPlayProgress,
+    type MapPackageReference,
     type MapPackageRelations,
     type MapSummaryItem,
     type MapWorkshopMeta,
@@ -28,7 +29,7 @@
   import MapSyncProtection from '../components/MapSyncProtection.vue';
   import { useCurrentMapProgress } from '../utils/useCurrentMapProgress';
   import { message, Modal } from 'ant-design-vue';
-  import type { TablePaginationConfig } from 'ant-design-vue';
+  import { comparePackageNames, groupMapPackages, packageGroupRowClasses } from '../utils/mapPackageGroups';
   import {
     ReloadOutlined,
     DeleteOutlined,
@@ -60,7 +61,7 @@
   const maps = computed(() => lifecycleMaps.value.map((item) => ({
     ...item,
     size: item.missing ? 'unknown' : item.size_label || formatBytes(item.size),
-  })).reverse());
+  })));
   const lockedMapCount = computed(() => lifecycleMaps.value.filter((item) => item.locked).length);
   const historicalMapCount = computed(() => lifecycleMaps.value.filter((item) => !item.uploaded_at).length);
   const mapSummaries = ref<Record<string, MapSummaryItem>>({});
@@ -72,11 +73,18 @@
   const mapPackages = ref<Record<string, MapPackageRelations>>({});
   const packageError = ref(false);
   let packageRequest: AbortController | undefined;
-  const packageDirections = [
-    { key: 'dependencies', label: '需要' },
-    { key: 'dependency_of', label: '被依赖' },
-  ] as const;
-  const detailPackage = computed(() => mapPackages.value[detailMapName.value]);
+  const relatedPackages = computed(() => {
+    const result: Record<string, MapPackageReference[]> = {};
+    for (const [name, relations] of Object.entries(mapPackages.value)) {
+      const references = new Map<string, MapPackageReference>();
+      for (const item of [...(relations.dependencies || []), ...(relations.dependency_of || [])]) {
+        if (item.name !== name) references.set(item.name, item);
+      }
+      result[name] = [...references.values()].sort((left, right) => comparePackageNames(left.title, right.title));
+    }
+    return result;
+  });
+  const detailPackages = computed(() => relatedPackages.value[detailMapName.value] ?? []);
 
   const loadMapPackages = async () => {
     packageRequest?.abort();
@@ -125,21 +133,27 @@
   );
 
   // Local Maps Logic
-  const filteredMaps = computed(() => {
-    if (!searchQuery.value) return maps.value;
-    const q = searchQuery.value.toLowerCase();
-    return maps.value.filter((m) => {
-      if (m.name.toLowerCase().includes(q)) return true;
-
-      const summary = mapSummaries.value[m.name];
-      if (!summary) return false;
-      if (summary.workshop?.title?.toLowerCase().includes(q)) return true;
-      if (summary.workshop?.author?.toLowerCase().includes(q)) return true;
-      if (summary.workshop?.workshop_id?.includes(q)) return true;
-      if (summary.title?.toLowerCase().includes(q)) return true;
-      return summary.campaigns?.some((campaign) => campaign.toLowerCase().includes(q));
-    });
+  type LocalMap = typeof maps.value[number];
+  const compareMaps = (left: LocalMap, right: LocalMap) =>
+    comparePackageNames(left.title || left.name, right.title || right.name) || comparePackageNames(left.name, right.name);
+  const packageGroups = computed(() => groupMapPackages(
+    maps.value,
+    (map) => relatedPackages.value[map.name]?.map((item) => item.name) ?? [],
+    compareMaps,
+    (map) => mapPackages.value[map.name]?.has_chapters ? 2 : Number(!!mapPackages.value[map.name]?.dependencies?.length),
+  ).sort(([left], [right]) => compareMaps(left, right)));
+  const filteredGroups = computed(() => {
+    const q = searchQuery.value.trim().toLowerCase();
+    if (!q) return packageGroups.value;
+    return packageGroups.value.filter((group) => group.some((map) => {
+      const summary = mapSummaries.value[map.name];
+      return [map.name, map.title, summary?.workshop?.title, summary?.workshop?.author,
+        summary?.workshop?.workshop_id, summary?.title, ...(summary?.campaigns ?? [])]
+        .some((value) => value?.toLowerCase().includes(q));
+    }));
   });
+  const groupRowClasses = computed(() => packageGroupRowClasses(packageGroups.value));
+  const mapRowClass = (map: LocalMap) => groupRowClasses.value.get(map.name) ?? '';
 
   const onSelectChange = (keys: any[]) => {
     selectedRowKeys.value = keys;
@@ -284,7 +298,6 @@
     { title: '地图名称', dataIndex: 'name', key: 'name' },
     { title: '游玩进度', key: 'progress', width: '10%' },
     { title: '类型', key: 'type', width: 90 },
-    { title: '包关系', key: 'dependency', width: '17%' },
     { title: '最近下载', key: 'downloaded', width: '14%' },
     { title: '大小', dataIndex: 'size', key: 'size', width: 104 },
     { title: '操作', key: 'action', width: 212, align: 'right' as const },
@@ -296,25 +309,27 @@
     { title: '模式', key: 'modes', width: 360 },
   ];
 
-  const paginationConfig = reactive<TablePaginationConfig>({
-    current: 1,
-    pageSize: 10,
-    showSizeChanger: true,
-    pageSizeOptions: ['10', '20', '50', '100'],
-    showTotal: (total: number) => `共 ${total} 条`,
+  const page = ref(1);
+  const pageSize = ref(10);
+  const pageSizeOptions = [10, 20, 50, 100].map((size) => ({ value: size, label: `每页 ${size} 条` }));
+  const mapCount = computed(() => filteredGroups.value.reduce((count, group) => count + group.length, 0));
+  const pages = computed(() => {
+    const result: LocalMap[][] = [];
+    let rows: LocalMap[] = [];
+    for (const group of filteredGroups.value) {
+      if (rows.length && rows.length + group.length > pageSize.value) {
+        result.push(rows);
+        rows = [];
+      }
+      rows.push(...group);
+    }
+    if (rows.length) result.push(rows);
+    return result;
   });
-
-  const handleTableChange = (pag: TablePaginationConfig) => {
-    paginationConfig.current = pag.current;
-    paginationConfig.pageSize = pag.pageSize;
-  };
-
-  const currentPageMaps = computed(() => {
-    const current = paginationConfig.current || 1;
-    const pageSize = paginationConfig.pageSize || 10;
-    const start = (current - 1) * pageSize;
-    return filteredMaps.value.slice(start, start + pageSize);
-  });
+  const currentPage = computed(() => Math.min(page.value, Math.max(1, pages.value.length)));
+  const currentPageMaps = computed(() => pages.value[currentPage.value - 1] ?? []);
+  watch(currentPage, (value) => { page.value = value; });
+  watch(pageSize, () => { page.value = 1; });
 
   const currentPageMapNames = computed(() => currentPageMaps.value.map((map) => map.name));
   const currentPageMapNamesKey = computed(() => currentPageMaps.value.map((map) => `${map.name}\0${map.revision}`).join('\0'));
@@ -447,17 +462,17 @@
   };
 
   watch(searchQuery, () => {
-    paginationConfig.current = 1;
+    page.value = 1;
     loadSearchMapSummaries();
   });
 
   watch(maps, () => {
     loadSearchMapSummaries();
-    mapPackages.value = {};
     if (maps.value.length) {
       void loadMapPackages();
     } else {
       packageRequest?.abort();
+      mapPackages.value = {};
       packageError.value = false;
     }
   });
@@ -553,14 +568,14 @@
           <!-- Maps Table -->
           <a-table
             :columns="mapColumns"
-            :dataSource="filteredMaps"
+            :dataSource="currentPageMaps"
             :loading="loading"
-            :pagination="paginationConfig"
-            @change="handleTableChange"
+            :pagination="false"
+            :row-class-name="mapRowClass"
             rowKey="name"
             class="map-catalog-table"
             table-layout="fixed"
-            :row-selection="{ selectedRowKeys: selectedRowKeys, onChange: onSelectChange }"
+            :row-selection="{ selectedRowKeys: selectedRowKeys, onChange: onSelectChange, preserveSelectedRowKeys: true }"
             :scroll="{ x: 1120 }"
           >
             <template #bodyCell="{ column, record }">
@@ -568,7 +583,7 @@
                 <div class="min-w-0">
                   <MapWorkshopInfo
                     :name="record.name"
-                    :title="getMapSummaryTitle(record.name)"
+                    :title="getMapSummaryTitle(record.name) || record.title"
                     :workshop="mapSummaries[record.name]?.workshop"
                     :loading="isMapSummaryLoading(record.name)"
                     :disabled="!canOpenMapDetail(record.name)"
@@ -710,29 +725,13 @@
                 </template>
               </template>
               <template v-else-if="column.key === 'type'">
-                <a-tag v-if="mapPackages[record.name]?.dependency_of?.length && !(mapPackages[record.name]?.dependencies?.length && getMapSummaryChapterCount(record.name) > 0)" color="gold" class="!m-0">依赖包</a-tag>
-                <a-tag v-else-if="mapPackages[record.name]?.dependencies?.length || getMapSummaryChapterCount(record.name) > 0" color="blue" class="!m-0">地图包</a-tag>
+                <a-tag v-if="mapPackages[record.name]?.has_chapters || getMapSummaryChapterCount(record.name) > 0" color="blue" class="!m-0">地图包</a-tag>
+                <a-tag v-else-if="relatedPackages[record.name]?.length" color="gold" class="!m-0">依赖包</a-tag>
                 <span
                   v-else-if="!isMapSummaryLoading(record.name) && getMapSummaryError(record.name)"
                   class="map-secondary"
                   :title="getMapSummaryError(record.name)"
                 >未识别</span>
-                <span v-else class="map-secondary">—</span>
-              </template>
-              <template v-else-if="column.key === 'dependency'">
-                <div v-if="mapPackages[record.name]" class="map-dependencies">
-                  <template v-for="direction in packageDirections" :key="direction.key">
-                    <div v-for="item in mapPackages[record.name]?.[direction.key]" :key="item.name" class="map-relation">
-                      <span class="map-secondary">{{ direction.label }}</span>
-                      <button
-                        type="button"
-                        class="map-dependency text-blue-600 hover:underline dark:text-blue-400"
-                        :title="item.title"
-                        @click="openMapDetail(item.name)"
-                      >{{ item.title }}</button>
-                    </div>
-                  </template>
-                </div>
                 <span v-else class="map-secondary">—</span>
               </template>
               <template v-else-if="column.key === 'downloaded'">
@@ -823,6 +822,17 @@
               </template>
             </template>
           </a-table>
+          <div v-if="mapCount" class="map-pagination">
+            <span>共 {{ mapCount }} 条</span>
+            <a-pagination
+              :current="currentPage"
+              :total="pages.length"
+              :page-size="1"
+              :show-size-changer="false"
+              @change="page = $event"
+            />
+            <a-select v-model:value="pageSize" :options="pageSizeOptions" aria-label="每页地图数量" />
+          </div>
         </div>
 
         <a-modal
@@ -878,18 +888,16 @@
               :preview-failed="isPreviewFailed(detailWorkshop)"
               @image-error="markPreviewFailed"
             />
-            <template v-for="direction in packageDirections" :key="direction.key">
-              <section v-if="detailPackage?.[direction.key]?.length" class="space-y-2">
-                <h3 class="font-semibold">{{ direction.key === 'dependencies' ? '需要的文件' : '依赖此文件的包' }}</h3>
-                <ul class="space-y-1">
-                  <li v-for="item in detailPackage[direction.key]" :key="item.name">
-                    <button type="button" class="text-left text-blue-600 hover:underline dark:text-blue-400" @click="openMapDetail(item.name)">
-                      {{ item.title }} <span v-if="item.title !== item.name" class="text-xs text-gray-500">{{ item.name }}</span>
-                    </button>
-                  </li>
-                </ul>
-              </section>
-            </template>
+            <section v-if="detailPackages.length" class="space-y-2">
+              <h3 class="font-semibold">依赖关系</h3>
+              <ul class="space-y-1">
+                <li v-for="item in detailPackages" :key="item.name">
+                  <button type="button" class="text-left text-blue-600 hover:underline dark:text-blue-400" @click="openMapDetail(item.name)">
+                    {{ item.title }} <span v-if="item.title !== item.name" class="text-xs text-gray-500">{{ item.name }}</span>
+                  </button>
+                </li>
+              </ul>
+            </section>
             <a-alert v-if="detailError" type="warning" show-icon :message="detailError" />
             <a-alert v-if="!detailProgressAvailable" type="warning" show-icon message="游玩记录暂不可用" />
             <section v-for="progress in detailProgress" :key="progress.first_map" class="space-y-2">
@@ -1041,8 +1049,26 @@
     border-bottom: 0;
   }
 
-  .map-catalog-table :deep(.ant-table-pagination) {
-    padding-inline: 12px;
+  .map-catalog-table :deep(.ant-table-tbody > .package-group > td) {
+    background: rgb(22 119 255 / 4%);
+  }
+
+  .map-catalog-table :deep(.ant-table-tbody > .package-group > td:first-child) {
+    box-shadow: inset 3px 0 rgb(22 119 255 / 32%);
+  }
+
+  .map-catalog-table :deep(.ant-table-tbody > .package-group-start:not(:first-child) > td) {
+    border-top: 1px solid rgb(22 119 255 / 24%);
+  }
+
+  .map-pagination {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 12px;
+    font-size: 13px;
   }
 
   .map-warnings {
@@ -1056,8 +1082,7 @@
   }
 
   .map-progress,
-  .map-timestamp,
-  .map-dependencies {
+  .map-timestamp {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -1073,24 +1098,6 @@
   .map-timestamp > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .map-secondary { color: var(--ant-color-text-secondary, #6b7280); }
   :global(.dark .map-catalog-table .map-secondary) { color: #94a3b8; }
-
-  .map-relation {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    max-width: 100%;
-    white-space: nowrap;
-  }
-
-  .map-dependency {
-    min-width: 0;
-    display: block;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    text-align: left;
-  }
 
   :deep(.map-catalog-actions) { justify-content: flex-end; }
   :deep(.map-catalog-actions .ant-btn) {
