@@ -38,6 +38,15 @@ const (
 	DOWNLOAD_STATUS_FAILED                             // 下载失败
 	steamCDNSlowWindow          = 60 * time.Second
 	steamCDNMinTransferRate     = int64(1024 * 1024)
+	downloadMaxAttempts         = 3
+	downloadProgressWindow      = 15 * time.Second
+	downloadMinWindowBytes      = 100 * 1024
+	downloadStalledWindows      = 3
+)
+
+var (
+	errDownloadStalled = errors.New("下载持续 45 秒没有足够进展")
+	errSteamCDNTooSlow = errors.New("Steam CDN 持续 60 秒低于 1 MiB/s")
 )
 
 func isSlowSteamCDNTransfer(downloadedBytes int64, window time.Duration) bool {
@@ -329,25 +338,67 @@ func (dt *downloadTask) download() {
 		return
 	}
 
-	dt.markStarted()
-
-	// 启动速度计算协程
-	go dt.updateSpeedPeriodically()
-
-	// 发送HTTP请求
-	downloadContext, cancelDownload := context.WithCancel(context.Background())
-	defer cancelDownload()
+	taskContext, cancelTask := context.WithCancel(context.Background())
+	defer cancelTask()
 	go func() {
 		select {
 		case <-dt.cancel:
-			cancelDownload()
-		case <-downloadContext.Done():
+			cancelTask()
+		case <-taskContext.Done():
 		}
 	}()
+
+	dt.markStarted()
+	go dt.updateSpeedPeriodically()
+
+	var lastErr error
+	for attempt := 0; attempt < downloadMaxAttempts; attempt++ {
+		if attempt > 0 {
+			delay := time.NewTimer((2 * time.Second) << (attempt - 1))
+			select {
+			case <-dt.cancel:
+				delay.Stop()
+				dt.markFailed("下载已取消")
+				return
+			case <-delay.C:
+			}
+			if err := dt.validateOwner(); err != nil {
+				dt.markFailed("授权码已失效，无法开始下载")
+				return
+			}
+			dt.mu.Lock()
+			dt.progress, dt.downloadedBytes, dt.lastSecondBytes, dt.downloadSpeed, dt.totalSize = 0, 0, 0, 0, 0
+			dt.message = fmt.Sprintf("正在重新下载（第 %d/%d 次尝试）", attempt+1, downloadMaxAttempts)
+			dt.mu.Unlock()
+		}
+		select {
+		case <-dt.cancel:
+			dt.markFailed("下载已取消")
+			return
+		default:
+		}
+		lastErr = dt.downloadAttempt(taskContext)
+		if lastErr == nil {
+			return
+		}
+	}
+	select {
+	case <-dt.cancel:
+		dt.markFailed("下载已取消")
+	default:
+		dt.markFailed(fmt.Sprintf("下载失败（已尝试 %d 次）: %v", downloadMaxAttempts, lastErr))
+	}
+}
+
+// Only transient network and transfer errors are returned for retry. Local
+// file errors, cancellation and rejected imports finish the task immediately.
+func (dt *downloadTask) downloadAttempt(taskContext context.Context) error {
+	downloadContext, cancelDownload := context.WithCancelCause(taskContext)
+	defer cancelDownload(nil)
 	req, err := http.NewRequestWithContext(downloadContext, http.MethodGet, dt.url, nil)
 	if err != nil {
 		dt.markFailed(fmt.Sprintf("创建下载请求失败: %v", err))
-		return
+		return nil
 	}
 	req.Header.Set("User-Agent", defaultDownloadUserAgent())
 	if dt.referer != "" {
@@ -359,19 +410,24 @@ func (dt *downloadTask) download() {
 		defer cleanup()
 	}
 	if err != nil {
-		dt.markFailed(fmt.Sprintf("下载失败: %v", err))
-		return
+		return err
 	}
 	defer resp.Body.Close()
 
-	// 检查响应状态
 	if resp.StatusCode != http.StatusOK {
-		dt.markFailed(fmt.Sprintf("HTTP错误: %d", resp.StatusCode))
-		return
+		err := fmt.Errorf("HTTP错误: %d", resp.StatusCode)
+		if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			if routeIP != "" {
+				globalSteamCDNSelector.MarkFailed(routeIP)
+			}
+			return err
+		}
+		dt.markFailed(err.Error())
+		return nil
 	}
 	if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "image/") {
 		dt.markFailed("下载链接返回了图片，请使用 L4D2 地图的下载链接")
-		return
+		return nil
 	}
 
 	// 优先使用调用方指定的文件名；普通链接仍从响应头或 URL 推断。
@@ -394,7 +450,7 @@ func (dt *downloadTask) download() {
 	err = os.MkdirAll(filepath.Dir(filePath), 0755)
 	if err != nil {
 		dt.markFailed(fmt.Sprintf("创建目录失败: %v", err))
-		return
+		return nil
 	}
 	defer os.RemoveAll(tempDir)
 
@@ -402,7 +458,7 @@ func (dt *downloadTask) download() {
 	if err != nil {
 		fmt.Printf("创建文件失败: %v\n", err)
 		dt.markFailed(fmt.Sprintf("创建文件失败: %v", err))
-		return
+		return nil
 	}
 	defer func() {
 		file.Close()
@@ -418,91 +474,53 @@ func (dt *downloadTask) download() {
 	dt.totalSize = totalSize
 	dt.mu.Unlock()
 
-	// 创建一个带缓冲的读取器
+	var received atomic.Int64
+	monitorContext, stopMonitor := context.WithCancel(downloadContext)
+	defer stopMonitor()
+	go monitorDownloadProgress(monitorContext, cancelDownload, &received, routeIP != "")
+
 	buffer := make([]byte, 8192)
-	var downloadStalled atomic.Bool
-	stallTimer := time.AfterFunc(45*time.Second, func() {
-		downloadStalled.Store(true)
-		cancelDownload()
-	})
-	defer stallTimer.Stop()
-	var downloadTooSlow atomic.Bool
-	var slowTimer *time.Timer
-	if routeIP != "" {
-		lastSpeedCheckBytes := int64(0)
-		slowTimer = time.AfterFunc(steamCDNSlowWindow, func() {
-			dt.mu.RLock()
-			currentBytes := dt.downloadedBytes
-			dt.mu.RUnlock()
-			if isSlowSteamCDNTransfer(currentBytes-lastSpeedCheckBytes, steamCDNSlowWindow) {
-				downloadTooSlow.Store(true)
-				cancelDownload()
-				return
-			}
-			lastSpeedCheckBytes = currentBytes
-			slowTimer.Reset(steamCDNSlowWindow)
-		})
-		defer slowTimer.Stop()
-	}
-
 	for {
-		// 检查是否收到取消信号
-		select {
-		case <-dt.cancel:
-			dt.markFailed("下载已取消")
-			return
-		default:
-		}
-
-		n, err := resp.Body.Read(buffer)
+		n, readErr := resp.Body.Read(buffer)
 		if n > 0 {
-			stallTimer.Reset(45 * time.Second)
-			// 写入文件
-			_, writeErr := file.Write(buffer[:n])
-			if writeErr != nil {
-				fmt.Printf("写入文件失败: %v\n", writeErr)
-				dt.markFailed(fmt.Sprintf("写入文件失败: %v", writeErr))
-				return
+			if _, err := file.Write(buffer[:n]); err != nil {
+				dt.markFailed(fmt.Sprintf("写入文件失败: %v", err))
+				return nil
 			}
-
 			downloaded += int64(n)
+			received.Store(downloaded)
 			dt.updateProgress(downloaded, totalSize)
 		}
-
-		if err == io.EOF {
-			break
+		if taskContext.Err() != nil {
+			dt.markFailed("下载已取消")
+			return nil
 		}
-		if err != nil {
-			select {
-			case <-dt.cancel:
-				dt.markFailed("下载已取消")
-				return
-			default:
-			}
+		if cause := context.Cause(downloadContext); cause != nil {
 			if routeIP != "" {
 				globalSteamCDNSelector.MarkFailed(routeIP)
 			}
-			if downloadTooSlow.Load() {
-				dt.markFailed("下载失败: Steam CDN 持续 60 秒低于 1 MiB/s，已淘汰当前线路，请重试")
-				return
+			return cause
+		}
+		if readErr == io.EOF && (totalSize < 0 || downloaded == totalSize) {
+			break
+		}
+		if readErr != nil {
+			if routeIP != "" {
+				globalSteamCDNSelector.MarkFailed(routeIP)
 			}
-			if downloadStalled.Load() {
-				dt.markFailed("下载失败: 45 秒内没有收到数据")
-				return
+			if readErr == io.EOF {
+				readErr = io.ErrUnexpectedEOF
 			}
-			fmt.Printf("读取数据失败: %v\n", err)
-			dt.markFailed(fmt.Sprintf("读取数据失败: %v", err))
-			return
+			return fmt.Errorf("读取下载数据失败: %w", readErr)
 		}
 	}
+	stopMonitor()
 
-	// 停止速度更新定时器
-	if dt.speedUpdateTimer != nil {
-		dt.speedUpdateTimer.Stop()
+	// Close before processing and surface any final write error.
+	if err := file.Close(); err != nil {
+		dt.markFailed(fmt.Sprintf("关闭下载文件失败: %v", err))
+		return nil
 	}
-
-	// 显式关闭文件以进行检查
-	file.Close()
 
 	// 检查是否为VPK文件（魔数检查）
 	if f, err := os.Open(filePath); err == nil {
@@ -511,7 +529,7 @@ func (dt *downloadTask) download() {
 			if strings.HasPrefix(http.DetectContentType(magic), "image/") {
 				f.Close()
 				dt.markFailed("下载文件是图片，请检查工坊 ID 或下载链接")
-				return
+				return nil
 			}
 			// VPK Signature: 0x55aa1234 (Little Endian: 34 12 aa 55)
 			if magic[0] == 0x34 && magic[1] == 0x12 && magic[2] == 0xaa && magic[3] == 0x55 {
@@ -534,15 +552,19 @@ func (dt *downloadTask) download() {
 		}
 	}
 
+	if taskContext.Err() != nil {
+		dt.markFailed("下载已取消")
+		return nil
+	}
 	// 下载完成后处理文件
 	if err := dt.validateOwner(); err != nil {
 		dt.markFailed("授权码已失效，无法安装下载的地图")
-		return
+		return nil
 	}
 	processedFiles, err := ProcessFile(filePath)
 	if err != nil {
 		dt.markImportFailed(err)
-		return
+		return nil
 	}
 	if dt.workshopMeta != nil {
 		for _, processedName := range processedFiles {
@@ -554,13 +576,47 @@ func (dt *downloadTask) download() {
 				} else {
 					dt.markFailed(fmt.Sprintf("保存工坊元数据失败，已撤销地图安装: %v", err))
 				}
-				return
+				return nil
 			}
 		}
 	}
 
 	dt.saveSuccessfulInstall(processedFiles)
 	dt.markCompleted()
+	return nil
+}
+
+func monitorDownloadProgress(ctx context.Context, cancel context.CancelCauseFunc, received *atomic.Int64, optimizedSteamRoute bool) {
+	checks := time.NewTicker(downloadProgressWindow)
+	defer checks.Stop()
+	var lastBytes, lastSteamBytes int64
+	var checksSinceSteamSample, consecutiveStalledWindows int
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-checks.C:
+		}
+		current := received.Load()
+		if current-lastBytes < downloadMinWindowBytes {
+			consecutiveStalledWindows++
+			if consecutiveStalledWindows == downloadStalledWindows {
+				cancel(errDownloadStalled)
+				return
+			}
+		} else {
+			consecutiveStalledWindows = 0
+		}
+		lastBytes = current
+		checksSinceSteamSample++
+		if optimizedSteamRoute && checksSinceSteamSample == int(steamCDNSlowWindow/downloadProgressWindow) {
+			if isSlowSteamCDNTransfer(current-lastSteamBytes, steamCDNSlowWindow) {
+				cancel(errSteamCDNTooSlow)
+				return
+			}
+			lastSteamBytes, checksSinceSteamSample = current, 0
+		}
+	}
 }
 
 func (dt *downloadTask) saveSuccessfulInstall(files []string) {
@@ -626,6 +682,9 @@ func executeDownloadRequest(req *http.Request) (*http.Response, func(), string, 
 			return response, cleanup, selectedIP, nil
 		}
 		cleanup()
+		if req.Context().Err() != nil {
+			return nil, nil, "", req.Context().Err()
+		}
 		globalSteamCDNSelector.MarkFailed(selectedIP)
 	}
 

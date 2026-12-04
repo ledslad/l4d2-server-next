@@ -1,11 +1,12 @@
 <script setup lang="ts">
-  import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, h, watch, reactive } from 'vue';
+  import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, onActivated, onDeactivated, h, watch, reactive } from 'vue';
   defineOptions({ name: 'Maps' });
   import {
     api,
     type MapDictionaryChapterInspection,
     type MapMissionCampaign,
     type MapPlayProgress,
+    type MapPackageRelations,
     type MapSummaryItem,
     type MapWorkshopMeta,
   } from '../services/api';
@@ -18,6 +19,10 @@
   import MapQueueButton from '../components/MapQueueButton.vue';
   import MapUploadPanel from '../components/MapUploadPanel.vue';
   import MapWorkshopInfo from '../components/MapWorkshopInfo.vue';
+  import MapRemovalResult from '../components/MapRemovalResult.vue';
+  import { useMapLifecycle } from '../composables/useMapLifecycle';
+  import { formatMapUploadTime } from '../utils/mapLifecycle';
+  import { formatBytes } from '../utils/format';
   import { getWorkshopPreviewURL, getWorkshopSteamURL } from '../utils/mapWorkshop';
   import MapDownloadPanel from '../components/MapDownloadPanel.vue';
   import MapSyncProtection from '../components/MapSyncProtection.vue';
@@ -33,24 +38,61 @@
     CompressOutlined,
     SettingOutlined,
     LinkOutlined,
+    LockOutlined,
+    UnlockOutlined,
   } from '@ant-design/icons-vue';
 
   const authStore = useAuthStore();
   const isAdmin = computed(() => authStore.isAdmin);
   const activeTab = ref('local');
-  const viewActive = ref(true);
-  const maps = ref<Array<{ name: string; size: string; info: string }>>([]);
+  const {
+    maps: lifecycleMaps,
+    selectedRowKeys,
+    loading,
+    loadError,
+    removing,
+    lockingMaps,
+    removalFeedback,
+    loadMaps,
+    setMapLocked,
+    removeMaps,
+  } = useMapLifecycle();
+  const maps = computed(() => lifecycleMaps.value.map((item) => ({
+    ...item,
+    size: item.missing ? 'unknown' : item.size_label || formatBytes(item.size),
+  })).reverse());
+  const lockedMapCount = computed(() => lifecycleMaps.value.filter((item) => item.locked).length);
+  const historicalMapCount = computed(() => lifecycleMaps.value.filter((item) => !item.uploaded_at).length);
   const mapSummaries = ref<Record<string, MapSummaryItem>>({});
   const mapSummaryLoading = ref<Record<string, boolean>>({});
+  const summaryRequests = new Map<string, number>();
+  let summaryRequestId = 0;
+  let summaryDisposed = false;
+  const viewActive = ref(true);
+  const mapPackages = ref<Record<string, MapPackageRelations>>({});
+  const packageError = ref(false);
+  let packageRequest: AbortController | undefined;
+  const detailPackage = computed(() => mapPackages.value[detailMapName.value]);
+
+  const loadMapPackages = async () => {
+    packageRequest?.abort();
+    const request = new AbortController();
+    packageRequest = request;
+    packageError.value = false;
+    try {
+      const items = await api.getMapPackageRelations(request.signal);
+      if (!request.signal.aborted) mapPackages.value = items;
+    } catch {
+      if (!request.signal.aborted) packageError.value = true;
+    }
+  };
   const currentGame = useCurrentMapProgress(
     computed(() => viewActive.value && activeTab.value === 'local'),
     (filename, summary) => {
       mapSummaries.value = { ...mapSummaries.value, [filename]: summary };
     }
   );
-  const loading = ref(false);
   const searchQuery = ref('');
-  const selectedRowKeys = ref<string[]>([]);
   const trimmingMaps = ref<Record<string, boolean>>({});
   const renameVisible = ref(false);
   const renamingMap = ref(false);
@@ -79,20 +121,6 @@
   );
 
   // Local Maps Logic
-  const loadMaps = async () => {
-    loading.value = true;
-    try {
-      maps.value = await api.getMapList();
-      // Refresh metadata for visible rows even when filenames have not changed.
-      await loadMapSummaries(currentPageMapNames.value, true);
-    } catch (e) {
-      console.error(e);
-      message.error('加载地图列表失败');
-    } finally {
-      loading.value = false;
-    }
-  };
-
   const filteredMaps = computed(() => {
     if (!searchQuery.value) return maps.value;
     const q = searchQuery.value.toLowerCase();
@@ -113,54 +141,39 @@
     selectedRowKeys.value = keys;
   };
 
-  const batchDeleteMaps = async () => {
-    if (selectedRowKeys.value.length === 0) return;
-
+  const confirmDeleteMaps = (names: string[]) => {
+    if (removing.value || names.length === 0) return;
+    const targets = [...names];
+    const selected = lifecycleMaps.value.filter((item) => targets.includes(item.name));
+    const revisions = Object.fromEntries(selected.map((item) => [item.name, item.revision]));
+    const protectedCount = selected.filter((item) => item.locked).length;
     Modal.confirm({
-      title: `确定要删除选中的 ${selectedRowKeys.value.length} 个地图吗？`,
+      title: `删除选中的 ${targets.length} 个地图？`,
       icon: () => h(ExclamationCircleOutlined),
-      content: '此操作不可逆。',
-      onOk: async () => {
-        let successCount = 0;
-        let failCount = 0;
-
-        for (const name of selectedRowKeys.value) {
-          try {
-            await api.deleteMap(name);
-            successCount++;
-          } catch (e) {
-            console.error(`Failed to delete ${name}`, e);
-            failCount++;
-          }
-        }
-
-        if (failCount > 0) {
-          message.warning(`删除完成: ${successCount} 个成功, ${failCount} 个失败`);
-        } else {
-          message.success(`成功删除 ${successCount} 个地图`);
-        }
-
-        selectedRowKeys.value = [];
-        loadMaps();
-      },
+      content: `预计删除 ${targets.length - protectedCount} 个，保留已锁定的 ${protectedCount} 个。服务器会再次核对锁定状态；删除无法撤销。`,
+      okText: '确认删除',
+      okType: 'danger',
+      onOk: () => removeMaps(targets, revisions),
     });
   };
 
+  const batchDeleteMaps = () => confirmDeleteMaps(selectedRowKeys.value);
+
   const deleteMap = async (name: string) => {
-    Modal.confirm({
-      title: `确定要删除地图 ${name} 吗？`,
-      icon: () => h(ExclamationCircleOutlined),
-      content: '此操作不可逆。',
-      onOk: async () => {
-        try {
-          await api.deleteMap(name);
-          message.success('删除成功');
-          loadMaps();
-        } catch (e: any) {
-          message.error('删除失败: ' + e.message);
-        }
-      },
-    });
+    confirmDeleteMaps([name]);
+  };
+
+  const toggleMapLock = async (name: string) => {
+    if (!isAdmin.value || removing.value) return;
+    const item = lifecycleMaps.value.find((map) => map.name === name);
+    if (!item) return;
+    const locked = !item.locked;
+    try {
+      await setMapLocked(item, locked);
+      message.success(locked ? '地图已锁定，删除和自动清理时均会保留' : '地图已解锁');
+    } catch (error) {
+      message.error(`更新锁定状态失败：${error instanceof Error ? error.message : String(error)}`);
+    }
   };
 
   const trimMap = async (name: string) => {
@@ -247,20 +260,14 @@
   };
 
   const confirmClearMaps = async () => {
+    if (removing.value) return;
     Modal.confirm({
-      title: '警告：这将删除所有第三方地图文件！',
+      title: '清空未锁定的地图？',
       icon: () => h(ExclamationCircleOutlined),
-      content: '确定继续吗？',
+      content: `当前有 ${lockedMapCount.value} 个锁定地图将保留。无上传时间的历史地图也会被手动清空；删除无法撤销。`,
       okType: 'danger',
-      onOk: async () => {
-        try {
-          await api.clearMaps();
-          message.success('所有地图已清空');
-          loadMaps();
-        } catch (e: any) {
-          message.error('清空失败: ' + e.message);
-        }
-      },
+      okText: '清空未锁定地图',
+      onOk: () => removeMaps(),
     });
   };
 
@@ -274,7 +281,7 @@
     { title: '游玩进度', key: 'progress', width: 205 },
     { title: '最近下载', key: 'downloaded', width: 135 },
     { title: '大小', dataIndex: 'size', key: 'size', width: 100 },
-    { title: '操作', key: 'action', width: 240, align: 'right' as const },
+    { title: '操作', key: 'action', width: 290, align: 'right' as const },
   ];
 
   const mapDetailChapterColumns = [
@@ -304,16 +311,18 @@
   });
 
   const currentPageMapNames = computed(() => currentPageMaps.value.map((map) => map.name));
-  const currentPageMapNamesKey = computed(() => currentPageMapNames.value.join('\0'));
+  const currentPageMapNamesKey = computed(() => currentPageMaps.value.map((map) => `${map.name}\0${map.revision}`).join('\0'));
 
-  const loadMapSummaries = async (names: string[], force = false) => {
-    const uniqueNames = Array.from(new Set(names.filter((name) =>
-      name && !mapSummaryLoading.value[name] && (force || !mapSummaries.value[name])
-    )));
+  const loadMapSummaries = async (names: string[]) => {
+    const uniqueNames = Array.from(new Set(names.filter(Boolean)));
 
     if (uniqueNames.length === 0) {
       return;
     }
+
+    const requestId = ++summaryRequestId;
+    const revisions = new Map(lifecycleMaps.value.map((item) => [item.name, item.revision]));
+    uniqueNames.forEach((name) => summaryRequests.set(name, requestId));
 
     const loadingPatch = uniqueNames.reduce<Record<string, boolean>>((acc, name) => {
       acc[name] = true;
@@ -323,13 +332,19 @@
 
     try {
       const items = await api.getMapSummaries(uniqueNames);
-      mapSummaries.value = { ...mapSummaries.value, ...items };
+      if (summaryDisposed) return;
+      const currentRevisions = new Map(lifecycleMaps.value.map((item) => [item.name, item.revision]));
+      const currentItems = Object.fromEntries(Object.entries(items).filter(([name]) =>
+        summaryRequests.get(name) === requestId && revisions.get(name) === currentRevisions.get(name)
+      ));
+      mapSummaries.value = { ...mapSummaries.value, ...currentItems };
     } catch (e) {
       console.error('Failed to load map summaries', e);
     } finally {
+      if (summaryDisposed) return;
       const nextLoading = { ...mapSummaryLoading.value };
       uniqueNames.forEach((name) => {
-        nextLoading[name] = false;
+        if (summaryRequests.get(name) === requestId) nextLoading[name] = false;
       });
       mapSummaryLoading.value = nextLoading;
     }
@@ -427,6 +442,13 @@
 
   watch(maps, () => {
     loadSearchMapSummaries();
+    mapPackages.value = {};
+    if (maps.value.length) {
+      void loadMapPackages();
+    } else {
+      packageRequest?.abort();
+      packageError.value = false;
+    }
   });
 
   watch(currentPageMapNamesKey, () => {
@@ -438,6 +460,10 @@
   });
   onActivated(() => { viewActive.value = true; });
   onDeactivated(() => { viewActive.value = false; });
+  onBeforeUnmount(() => {
+    summaryDisposed = true;
+    packageRequest?.abort();
+  });
 
   onUnmounted(() => {
     detailRequestID++;
@@ -448,22 +474,36 @@
   <div class="h-full">
     <a-tabs v-model:activeKey="activeTab" type="card">
       <a-tab-pane key="local" tab="地图管理">
-        <div class="space-y-4">
+        <div class="maps-list grid min-w-0 gap-4">
+          <a-alert v-if="packageError" type="warning" show-icon message="地图包关系暂不可用">
+            <template #action><a-button size="small" @click="loadMapPackages">重试</a-button></template>
+          </a-alert>
+          <div class="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+            <span class="mr-1">共 {{ maps.length }} 个地图</span>
+            <a-tag color="gold" class="!m-0"><LockOutlined /> 已锁定 {{ lockedMapCount }}</a-tag>
+            <a-tag class="!m-0">历史地图 {{ historicalMapCount }}</a-tag>
+            <span class="hidden sm:inline">锁定地图始终保留；历史地图不参与自动清理</span>
+          </div>
+          <a-alert v-if="loadError" class="map-load-alert" type="error" show-icon :message="`加载地图列表失败：${loadError}`" description="当前列表可能不是最新状态，请重新读取后核对。">
+            <template #action><a-button size="small" :loading="loading" @click="loadMaps">重试</a-button></template>
+          </a-alert>
+          <MapRemovalResult v-if="removalFeedback" :feedback="removalFeedback" @close="removalFeedback = null" />
           <!-- Actions Bar -->
-          <div class="flex flex-col md:flex-row justify-between gap-4">
-            <div class="w-full md:w-1/3">
+          <div class="maps-toolbar flex min-w-0 flex-col justify-between gap-4 xl:flex-row">
+            <div class="min-w-0 w-full xl:w-1/3 xl:max-w-sm xl:shrink-0">
               <a-input-search v-model:value="searchQuery" placeholder="搜索地图名称、作者或 Workshop ID" allow-clear />
             </div>
-            <div class="flex gap-2 flex-wrap">
+            <div class="flex min-w-0 flex-wrap gap-2">
               <a-button
                 v-if="selectedRowKeys.length > 0"
                 danger
                 @click="batchDeleteMaps"
+                :loading="removing"
+                :disabled="removing || Boolean(loadError)"
                 class="!flex !items-center !justify-center"
               >
                 <template #icon><delete-outlined /></template>
-                <span class="hidden sm:inline">删除选中</span>
-                <span class="sm:hidden">删除</span>
+                删除选中
                 ({{ selectedRowKeys.length }})
               </a-button>
               <a-button
@@ -479,7 +519,7 @@
                 <a-button
                   v-if="isAdmin"
                   @click="openHotReloadConfig"
-                  class="!flex !items-center !justify-center"
+                  class="!flex !min-w-10 !items-center !justify-center"
                   title="设置热重载指令"
                 >
                   <template #icon><setting-outlined /></template>
@@ -489,6 +529,8 @@
               <a-button
                 danger
                 @click="confirmClearMaps"
+                :loading="removing"
+                :disabled="removing || loading || Boolean(loadError) || maps.length === 0"
                 class="!flex !items-center !justify-center"
               >
                 <template #icon><delete-outlined /></template>
@@ -508,7 +550,7 @@
             class="map-catalog-table"
             table-layout="fixed"
             :row-selection="{ selectedRowKeys: selectedRowKeys, onChange: onSelectChange }"
-            :scroll="{ x: 640 }"
+            :scroll="{ x: 900 }"
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'name'">
@@ -523,8 +565,25 @@
                     @details="openMapDetail(record.name)"
                     @image-error="markPreviewFailed"
                   />
+                  <div class="mt-1 flex flex-wrap items-center gap-1 text-xs text-gray-500">
+                    <a-tag v-if="getMapSummaryChapterCount(record.name) > 0" color="blue" class="!m-0">地图包</a-tag>
+                    <a-tag v-else-if="mapPackages[record.name]?.dependency_of?.length" color="purple" class="!m-0">依赖包</a-tag>
+                    <a-tag v-if="record.locked" color="gold" class="!m-0"><LockOutlined /> 已锁定</a-tag>
+                    <span :title="record.uploaded_at || '旧地图没有导入时间记录'">{{ formatMapUploadTime(record.uploaded_at) }}</span>
+                    <span v-if="record.error" class="text-amber-600 dark:text-amber-400">{{ record.error }}</span>
+                  </div>
+                  <div v-if="mapPackages[record.name]?.dependency_of?.length" class="mt-1 break-words text-xs text-gray-500">
+                    依赖归属
+                    <button
+                      v-for="parent in mapPackages[record.name]?.dependency_of"
+                      :key="parent.name"
+                      type="button"
+                      class="ml-1 text-blue-600 hover:underline dark:text-blue-400"
+                      @click="openMapDetail(parent.name)"
+                    >{{ parent.title }}</button>
+                  </div>
                   <span
-                    v-if="!isMapSummaryLoading(record.name) && getMapSummaryError(record.name)"
+                    v-if="!isMapSummaryLoading(record.name) && getMapSummaryError(record.name) && !mapPackages[record.name]?.dependency_of?.length"
                     class="text-xs text-gray-400 dark:text-gray-500"
                     :title="getMapSummaryError(record.name)"
                   >
@@ -695,6 +754,7 @@
                     size="small"
                     type="text"
                     @click="openRenameModal(record.name)"
+                    :disabled="removing"
                     class="!flex !items-center !justify-center"
                     title="重命名"
                     :aria-label="`重命名 ${record.name}`"
@@ -706,7 +766,7 @@
                     size="small"
                     type="text"
                     :loading="trimmingMaps[record.name]"
-                    :disabled="trimmingMaps[record.name]"
+                    :disabled="trimmingMaps[record.name] || removing"
                     @click="trimMap(record.name)"
                     class="!flex !items-center !justify-center"
                     title="精简"
@@ -715,12 +775,27 @@
                     <template #icon><compress-outlined /></template>
                   </a-button>
                   <a-button
+                    v-if="isAdmin"
+                    size="small"
+                    type="text"
+                    :loading="lockingMaps[record.name]"
+                    :disabled="removing || lockingMaps[record.name] || record.missing || Boolean(loadError)"
+                    @click="toggleMapLock(record.name)"
+                    class="!flex !items-center !justify-center"
+                    :title="record.locked ? '解锁地图' : '锁定地图，删除和自动清理时保留'"
+                    :aria-label="`${record.locked ? '解锁' : '锁定'} ${record.name}`"
+                  >
+                    <template #icon><UnlockOutlined v-if="record.locked" /><LockOutlined v-else /></template>
+                    <span class="hidden sm:inline">{{ record.locked ? '解锁' : '锁定' }}</span>
+                  </a-button>
+                  <a-button
                     size="small"
                     danger
                     type="text"
                     @click="deleteMap(record.name)"
+                    :disabled="record.locked || removing || lockingMaps[record.name] || Boolean(loadError)"
                     class="!flex !items-center !justify-center"
-                    title="删除"
+                    :title="record.locked ? '地图已锁定，请先解锁' : '删除'"
                     :aria-label="`删除 ${record.name}`"
                   >
                     <template #icon><delete-outlined /></template>
@@ -784,6 +859,16 @@
               :preview-failed="isPreviewFailed(detailWorkshop)"
               @image-error="markPreviewFailed"
             />
+            <section v-if="detailPackage?.dependencies?.length || detailPackage?.dependency_of?.length" class="space-y-2">
+              <h3 class="font-semibold">{{ detailPackage.dependency_of?.length ? '依赖归属' : '已安装的依赖包' }}</h3>
+              <ul class="space-y-1">
+                <li v-for="item in detailPackage.dependency_of || detailPackage.dependencies" :key="item.name">
+                  <button type="button" class="text-left text-blue-600 hover:underline dark:text-blue-400" @click="openMapDetail(item.name)">
+                    {{ item.title }} <span v-if="item.title !== item.name" class="text-xs text-gray-500">{{ item.name }}</span>
+                  </button>
+                </li>
+              </ul>
+            </section>
             <a-alert v-if="detailError" type="warning" show-icon :message="detailError" />
             <a-alert v-if="!detailProgressAvailable" type="warning" show-icon message="游玩记录暂不可用" />
             <section v-for="progress in detailProgress" :key="progress.first_map" class="space-y-2">
@@ -897,6 +982,68 @@
   :deep(.map-catalog-actions .ant-btn) {
     width: 32px; height: 32px; padding: 0;
     display: inline-flex; align-items: center; justify-content: center;
+  }
+
+  .maps-list > * {
+    min-width: 0;
+  }
+
+  .maps-toolbar :deep(.ant-btn) {
+    min-height: 2.5rem;
+    height: auto;
+    max-width: 100%;
+  }
+
+  .maps-toolbar :deep(.ant-input-affix-wrapper) {
+    min-height: 2.5rem;
+  }
+
+  .maps-toolbar :deep(.ant-btn-group) {
+    flex-shrink: 0;
+  }
+
+  .map-load-alert :deep(.ant-alert-content) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .map-load-alert :deep(.ant-alert-message) {
+    white-space: normal;
+  }
+
+  .map-load-alert :deep(.ant-alert-action .ant-btn) {
+    min-height: 2.5rem;
+    white-space: normal;
+  }
+
+  @media (max-width: 639px) {
+    .map-load-alert {
+      flex-wrap: wrap;
+      row-gap: 0.75rem;
+    }
+
+    .map-load-alert :deep(.ant-alert-action) {
+      flex-basis: 100%;
+      margin-inline-start: 0;
+    }
+
+    .map-load-alert :deep(.ant-alert-action .ant-btn) {
+      min-height: 2.5rem;
+      min-width: 2.5rem;
+      height: auto;
+    }
+
+    .map-load-alert :deep(.ant-alert-action .ant-btn) {
+      width: 100%;
+    }
+  }
+
+  @media (max-width: 1023px) {
+    .maps-list :deep(.ant-table-tbody .ant-btn) {
+      min-height: 2.5rem;
+      min-width: 2.5rem;
+      height: auto;
+    }
   }
 
   :deep(.clickable-risk-tag) {

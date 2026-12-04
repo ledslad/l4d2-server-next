@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"errors"
 	"l4d2-manager-next/logic"
+	"l4d2-manager-next/pkg/vpkmission"
 	"log"
 	"net/http"
 	"strings"
@@ -17,9 +19,13 @@ func GetMapMissionDetail(c *gin.Context) {
 	}
 
 	campaigns, err := logic.GetMapMissionDetail(mapName)
+	workshop := loadMapWorkshopMeta(mapName)
 	if err != nil {
-		FailWithError(c, http.StatusBadRequest, "解析地图详情失败: %v", err)
-		return
+		if !errors.Is(err, vpkmission.ErrNoMissionFiles) || workshop == nil {
+			FailWithError(c, http.StatusBadRequest, "解析地图详情失败: %v", err)
+			return
+		}
+		campaigns = []*logic.Campaign{}
 	}
 
 	keys := logic.MapCampaignKeys(campaigns)
@@ -34,7 +40,7 @@ func GetMapMissionDetail(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"name":                    mapName,
 		"campaigns":               campaigns,
-		"workshop":                loadMapWorkshopMeta(mapName),
+		"workshop":                workshop,
 		"play_progress":           logic.MapCampaignsProgress(keys, progress),
 		"play_progress_available": err == nil,
 	})

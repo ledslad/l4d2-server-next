@@ -1,7 +1,15 @@
 package controller
 
 import (
+	"bytes"
+	"l4d2-manager-next/logic"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -92,5 +100,41 @@ func TestDownloaderConcurrentTaskListAccess(t *testing.T) {
 	tasks := downloader.GetTasksInfo()
 	if len(tasks) != 1 {
 		t.Fatalf("remaining task count = %d, want 1", len(tasks))
+	}
+}
+
+func TestDownloadTaskRetriesInterruptedTransferFromBeginning(t *testing.T) {
+	setupDownloadConfigControllerTest(t)
+	if err := logic.SetVPKTrimEnable(false); err != nil {
+		t.Fatal(err)
+	}
+	_, addons := setupRemoveTestPaths(t)
+	vpk := []byte{0x34, 0x12, 0xaa, 0x55, 1, 0, 0, 0, 1, 0, 0, 0, 0}
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Range") != "" {
+			t.Error("retry must begin from byte zero")
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(vpk)))
+		if requests.Add(1) == 1 {
+			_, _ = w.Write(vpk[:4])
+			return
+		}
+		_, _ = w.Write(vpk)
+	}))
+	defer server.Close()
+	task := newDownloadTask(server.URL, "retry.vpk", "", nil, make(chan struct{}, 1))
+	t.Cleanup(task.Cancel)
+	select {
+	case <-task.done:
+	case <-time.After(8 * time.Second):
+		t.Fatal("download did not finish")
+	}
+	data, err := os.ReadFile(filepath.Join(addons, "retry.vpk"))
+	if task.GetStatus() != DOWNLOAD_STATUS_COMPLETED || requests.Load() != 2 || err != nil || !bytes.Equal(data, vpk) {
+		t.Fatalf("requests=%d, status=%d, message=%q, file=%v, err=%v", requests.Load(), task.GetStatus(), task.GetMessage(), data, err)
+	}
+	if files, err := os.ReadDir(filepath.Join(addons, "temp")); err != nil || len(files) != 0 {
+		t.Fatalf("partial attempt left temporary files: %v, %v", files, err)
 	}
 }

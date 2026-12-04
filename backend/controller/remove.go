@@ -1,14 +1,16 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"l4d2-manager-next/logic"
-	"log"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 )
+
+var errMapLocked = errors.New("地图已锁定，请先解锁")
 
 func Remove(c *gin.Context) {
 	removeMap(c, c.PostForm("map"), false)
@@ -38,6 +40,10 @@ func removeMap(c *gin.Context, requestedName string, jsonResponse bool) {
 	defer LogOp(c, "删除地图文件: "+strings.TrimSpace(requestedName))()
 	mapName, err := removeMapFile(requestedName)
 	if err != nil {
+		if !jsonResponse && errors.Is(err, errMapLocked) {
+			writeMapDeleteResult(c, logic.MapDeleteResult{SkippedLocked: []string{strings.TrimSpace(requestedName)}})
+			return
+		}
 		status := http.StatusInternalServerError
 		message := err.Error()
 		if strings.Contains(message, "地图名称无效") || strings.Contains(message, "invalid map filename") {
@@ -67,32 +73,18 @@ func removeMapFile(requestedName string) (string, error) {
 		return "", fmt.Errorf("地图名称无效: %w", err)
 	}
 
-	mutex.Lock()
-	defer mutex.Unlock()
-
-	deletedMap := logic.NewDeletedMapRemoval(mapName)
-	mapList, err := readMapList()
+	result, err := logic.DeleteMaps([]string{mapName})
 	if err != nil {
-		return "", fmt.Errorf("删除时读取maplist.txt失败: %w", err)
+		return "", err
 	}
-	staged, err := stageMapRemoval(mapName)
-	if err != nil {
-		return "", fmt.Errorf("删除地图失败: %w", err)
+	if len(result.SkippedLocked) > 0 {
+		return "", fmt.Errorf("%s: %w", mapName, errMapLocked)
 	}
-	if err := writeMapList(removeMapNamesFromList(mapList, []string{mapName})); err != nil {
-		_ = staged.rollback()
-		return "", fmt.Errorf("删除时写入文件失败: %w", err)
+	if len(result.Failed) > 0 {
+		return "", fmt.Errorf("删除地图失败: %s", result.Failed[0].Error)
 	}
-	if err := staged.cleanup(); err != nil {
-		return "", fmt.Errorf("地图已从列表移除，但清理暂存文件失败: %w", err)
-	}
-	if err := logic.DeleteMapVPKInspection(mapName); err != nil {
-		return "", fmt.Errorf("地图已删除，但清理检测记录失败: %w", err)
-	}
-	if err := deletedMap.PersistDeletedMapRemoval("removed", "删除成功！"); err != nil {
-		// The map has already been removed. Keep the successful deletion result
-		// and let the service reconciliation task repair the manifest if needed.
-		log.Printf("写入地图删除记录失败（%s）: %v", mapName, err)
+	if len(result.Deleted) == 0 {
+		return "", fmt.Errorf("地图 %s 未删除", mapName)
 	}
 	return mapName, nil
 }

@@ -19,7 +19,7 @@
 #include <sdktools>
 
 // Each player's door count expires 180 seconds after their latest door action.
-#define PLUGIN_VERSION	"1.0.2"
+#define PLUGIN_VERSION	"1.0.3"
 #define DOOR_COUNT_RESET_SECONDS 180.0
 
 char clientName[32];
@@ -66,6 +66,7 @@ public void OnPluginStart()
 	
 	HookEvent("door_open", Event_DoorAction, EventHookMode_Pre);
 	HookEvent("door_close", Event_DoorAction, EventHookMode_Pre);
+	HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
 	
 	AddCommandListener(DoorIntercept, "choose_opendoor");
 	AddCommandListener(DoorIntercept, "choose_closedoor");
@@ -76,6 +77,27 @@ public void OnPluginStart()
 public void OnMapStart()
 {
 	l4d2_DoorGetCvars();
+	ResetAllDoorState();
+}
+
+public void OnMapEnd()
+{
+	ResetAllDoorState();
+}
+
+public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
+{
+	// A campaign wipe restarts the round without reconnecting players.
+	ResetAllDoorState();
+}
+
+void ResetAllDoorState()
+{
+	for (int client = 1; client <= MaxClients; client++)
+	{
+		ResetDoorCount(client);
+		g_fDoorDelayTimes[client] = 0.0;
+	}
 }
 
 public void OnClientDisconnect(int client)

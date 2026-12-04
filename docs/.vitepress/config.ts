@@ -1,6 +1,7 @@
 import { defineConfig } from 'vitepress';
 
 export default defineConfig({
+  srcExclude: ['customizations/**'],
   lang: 'zh-CN',
   title: 'L4D2 Server Next',
   description: 'Left 4 Dead 2 服务器与 Web 管理后台使用文档',

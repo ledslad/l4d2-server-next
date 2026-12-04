@@ -40,8 +40,10 @@ export interface AuthCodeListResult {
   cleanup_count: number;
   server_time: string;
 }
+export type SelfServiceConfigUpdate = { enable: boolean } | { access_type: TempAccessType };
 export interface SelfServiceStatus {
   enabled: boolean;
+  access_type: TempAccessType;
   in_cooldown: boolean;
   remaining_seconds: number;
   last_generated_time: string;
@@ -488,8 +490,47 @@ export interface MapSummaryItem {
   workshop?: MapWorkshopMeta | null;
 }
 
+export interface MapPackageReference {
+  name: string;
+  title: string;
+}
+
+export interface MapPackageRelations {
+  dependency_of?: MapPackageReference[];
+  dependencies?: MapPackageReference[];
+}
+
 export interface MapSummaryResponse {
   items: Record<string, MapSummaryItem>;
+}
+
+export interface MapLifecycleItem {
+  name: string;
+  id: string;
+  revision: string;
+  size: number;
+  size_label: string;
+  uploaded_at: string | null;
+  locked: boolean;
+  missing: boolean;
+  error?: string;
+}
+
+export interface MapDeleteResult {
+  deleted: string[];
+  skipped_locked: string[];
+  skipped_unknown_time: string[];
+  skipped_changed: string[];
+  pending_cleanup: string[];
+  failed: Array<{ name: string; error: string }>;
+}
+
+export interface MapCleanupConfig {
+  enabled: boolean;
+  retention_days: number;
+  check_time: string;
+  timezone: string;
+  next_check_at: string;
 }
 
 export type PluginExportStatus = 'pending' | 'compressing' | 'completed' | 'failed' | 'cancelled';
@@ -525,6 +566,8 @@ export interface PlayerStatsSnapshot {
 
 export interface PlayerStatsConfig {
   enabled: boolean;
+  list_min_date: string;
+  list_max_date: string;
   interval_minutes: number;
   retention_days: number;
   last_snapshot?: PlayerStatsSnapshot | null;
@@ -667,6 +710,12 @@ export interface PlayerStatsHourlyItem {
   sample_count: number;
 }
 
+export interface PlayerStatsListFilters {
+  keyword: string;
+  start_date?: string;
+  end_date?: string;
+}
+
 export interface PlayerStatsPlayer {
   id?: number;
   snapshot_id?: number;
@@ -681,6 +730,7 @@ export interface PlayerStatsPlayer {
   duration?: string;
   link_rate?: number;
   last_seen?: number;
+  last_seen_local?: string;
   estimated_minutes?: number;
   rank?: number;
 }
@@ -706,6 +756,11 @@ export interface PlayerStatsPlayerDays {
   player: PlayerStatsPlayer;
   days: PlayerStatsDay[];
   aliases: PlayerStatsAlias[];
+}
+
+export interface PanelRelease {
+  version: string;
+  url: string;
 }
 
 class ApiService {
@@ -801,12 +856,13 @@ class ApiService {
     return null;
   }
 
-  async post(url: string, data?: Record<string, any>) {
+  async post(url: string, data?: Record<string, any>, signal?: AbortSignal) {
     const fd = this.createFormData(data);
     const response = await fetch(url, {
       method: 'POST',
       headers: this.createAuthHeaders(),
       body: fd,
+      signal,
     });
 
     this.handleResponseError(response.status);
@@ -814,7 +870,7 @@ class ApiService {
     return response;
   }
 
-  async get(url: string, params?: Record<string, any>) {
+  async get(url: string, params?: Record<string, any>, signal?: AbortSignal) {
     const urlObj = new URL(url, window.location.origin);
     if (params) {
       Object.entries(params).forEach(([key, value]) => {
@@ -825,6 +881,7 @@ class ApiService {
     const response = await fetch(urlObj.toString(), {
       method: 'GET',
       headers: this.createAuthHeaders(),
+      signal,
     });
 
     this.handleResponseError(response.status);
@@ -1271,10 +1328,32 @@ class ApiService {
     return response.json();
   }
 
-  async clearMaps() {
+  async clearMaps(): Promise<MapDeleteResult> {
     const response = await this.post('/clear');
-    if (!response.ok) throw new Error(await response.text());
-    return response.text();
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async getMapLifecycleList(): Promise<MapLifecycleItem[]> {
+    const response = await this.post('/maps/list');
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async setMapLocked(map: string, locked: boolean, expectedRevision?: string): Promise<MapLifecycleItem> {
+    const response = await this.postJson('/maps/lock', {
+      map,
+      locked,
+      ...(expectedRevision ? { expected_revision: expectedRevision } : {}),
+    });
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async deleteMaps(maps: string[], revisions?: Record<string, string>): Promise<MapDeleteResult> {
+    const response = await this.postJson('/maps/remove-batch', { maps, ...(revisions ? { revisions } : {}) });
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
   }
 
   async getMapList() {
@@ -1296,6 +1375,12 @@ class ApiService {
     const response = await this.post('/maps/detail', { map: mapName });
     if (!response.ok) throw new Error(await response.text());
     return response.json();
+  }
+
+  async getMapPackageRelations(signal: AbortSignal): Promise<Record<string, MapPackageRelations>> {
+    const response = await this.get('/maps/packages', undefined, signal);
+    if (!response.ok) throw new Error(await response.text());
+    return (await response.json()).items;
   }
 
   async getMapSummaries(mapNames: string[]): Promise<Record<string, MapSummaryItem>> {
@@ -2027,6 +2112,13 @@ class ApiService {
   async getLatestVersion(): Promise<{ current_version: string; repository: string; latest: { tag_name: string; html_url: string; name: string } }> {
     const response = await this.post('/version/latest');
     if (!response.ok) throw new Error(await response.text());
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async getPanelVersionUpdate(signal: AbortSignal): Promise<{ update: PanelRelease | null }> {
+    const response = await this.post('/version/update', undefined, signal);
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
     return response.json();
   }
 
@@ -2250,8 +2342,8 @@ class ApiService {
     return response.json();
   }
 
-  async setSelfServiceConfig(enable: boolean) {
-    const response = await this.postJson('/config/self-service', { enable });
+  async setSelfServiceConfig(update: SelfServiceConfigUpdate) {
+    const response = await this.postJson('/config/self-service', update);
     if (!response.ok) throw new Error(await response.text());
     return response.json();
   }
@@ -2279,12 +2371,9 @@ class ApiService {
   }
 
   async searchPlayerStatsPlayers(
-    keyword: string,
-    start?: number
-  ): Promise<PlayerStatsPlayer[]> {
-    const data: Record<string, any> = { keyword };
-    if (start) data.start = start;
-    const response = await this.post('/player-stats/players/search', data);
+    query: PlayerStatsListFilters & { page: number; page_size: number }
+  ): Promise<{ items: PlayerStatsPlayer[]; total: number }> {
+    const response = await this.post('/player-stats/players/search', query);
     if (!response.ok) throw new Error(await response.text());
     return response.json();
   }
@@ -2333,6 +2422,12 @@ class ApiService {
     return response.json();
   }
 
+  async getMapCleanupConfig(): Promise<MapCleanupConfig> {
+    const response = await this.post('/maps/cleanup/config');
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
   async getMapSyncProtection(): Promise<{ protection: MapSyncProtection; approval: MapSyncPolicy }> {
     const response = await this.post('/maps/sync-protection');
     if (!response.ok) throw new Error(await this.readErrorMessage(response));
@@ -2353,6 +2448,12 @@ class ApiService {
 
   async setMapSyncPolicy(policy: MapSyncPolicy): Promise<MapSyncPolicy> {
     const response = await this.postJson('/maps/sync-allowlist/update', policy);
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async setMapCleanupConfig(config: Pick<MapCleanupConfig, 'enabled' | 'retention_days'>): Promise<MapCleanupConfig> {
+    const response = await this.postJson('/config/map-cleanup', config);
     if (!response.ok) throw new Error(await this.readErrorMessage(response));
     return response.json();
   }

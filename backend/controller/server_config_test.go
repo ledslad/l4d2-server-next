@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"l4d2-manager-next/consts"
 	"l4d2-manager-next/logic"
+	"l4d2-manager-next/middlewares"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -140,6 +141,159 @@ func TestGetServerConfigMasksSteamGroupForGuest(t *testing.T) {
 				t.Fatalf("guest response leaked Steam group: %s", recorder.Body.String())
 			}
 		})
+	}
+}
+
+func TestServerConfigSteamGroupRoundTrip(t *testing.T) {
+	store := setupAuthControllerStore(t)
+	guest, err := store.Create(logic.CreateAuthCodeRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldGamePath := consts.GamePath
+	consts.GamePath = t.TempDir()
+	t.Cleanup(func() { consts.GamePath = oldGamePath })
+	cfgDir := filepath.Join(consts.GamePath, "cfg")
+	if err := os.MkdirAll(cfgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	configNames := []string{"server.cfg", "server.cfg.30tick", "server.cfg.60tick", "server.cfg.100tick", "server.cfg.128tick"}
+	for _, name := range configNames {
+		if err := os.WriteFile(filepath.Join(cfgDir, name), []byte("hostname "+name+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	serverConfig := router.Group("/server-config", middlewares.Auth())
+	serverConfig.POST("/get", GetServerConfig)
+	serverConfig.POST("/update", UpdateServerConfig)
+	admin := logic.AdministratorPassword()
+	request := func(path, credential string, payload any, wantStatus int) *httptest.ResponseRecorder {
+		t.Helper()
+		var body []byte
+		if payload != nil {
+			var err error
+			body, err = json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		req := httptest.NewRequest(http.MethodPost, "/server-config/"+path, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+credential)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		if response.Code != wantStatus {
+			t.Fatalf("%s: status %d, want %d, body %s", path, response.Code, wantStatus, response.Body)
+		}
+		return response
+	}
+	read := func(credential, want string) ServerConfigResponse {
+		t.Helper()
+		raw := request("get", credential, nil, http.StatusOK)
+		var response ServerConfigResponse
+		if err := json.Unmarshal(raw.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.SteamGroup != want {
+			t.Fatalf("steam_group = %q, want %q", response.SteamGroup, want)
+		}
+		if credential == guest.Code {
+			for _, id := range []string{"12345", "67890"} {
+				if strings.Contains(raw.Body.String(), id) {
+					t.Fatalf("guest response leaked Steam group %s", id)
+				}
+			}
+		}
+		return response
+	}
+	checkFiles := func(wantDirective string) {
+		t.Helper()
+		for _, name := range configNames {
+			content, err := os.ReadFile(filepath.Join(cfgDir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var found string
+			for _, line := range strings.Split(string(content), "\n") {
+				if strings.HasPrefix(line, "sv_steamgroup ") {
+					if found != "" {
+						t.Fatalf("%s contains duplicate sv_steamgroup directives", name)
+					}
+					found = line
+				}
+			}
+			if found != wantDirective {
+				t.Fatalf("%s: directive = %q, want %q", name, found, wantDirective)
+			}
+		}
+	}
+
+	const groups = "0067890,12345,0067890"
+	const directive = `sv_steamgroup "` + groups + `"`
+	read(admin, "")
+	request("update", admin, map[string]string{"steam_group": "  0067890  , 12345, 0067890 "}, http.StatusOK)
+	checkFiles(directive)
+	current := read(admin, groups)
+	read(guest.Code, serverConfigValueMask)
+
+	before := make(map[string][]byte)
+	for _, name := range configNames {
+		content, err := os.ReadFile(filepath.Join(cfgDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[name] = content
+	}
+	const formatError = "Steam 组 ID 格式无效，请输入数字 ID，多个 ID 用英文逗号分隔，留空可清除"
+	for _, invalid := range []any{
+		"12，34", "１２３", "12.34", "12;34", "12a", "+12", "1 2",
+		",12", "12,", "12,,34", "12,  ,34", "\t", "12,\t34", "12\n", "12\r\n", "\u00a012",
+		nil, 123, true, []string{"12"},
+	} {
+		response := request("update", admin, map[string]any{"steam_group": invalid, "hidden": true}, http.StatusBadRequest)
+		if response.Body.String() != formatError {
+			t.Fatalf("steam_group %#v: got error %q, want %q", invalid, response.Body, formatError)
+		}
+		for _, name := range configNames {
+			got, err := os.ReadFile(filepath.Join(cfgDir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, before[name]) {
+				t.Fatalf("steam_group %#v changed %s", invalid, name)
+			}
+		}
+	}
+
+	// The page resends the fetched configuration when only the matching switch changes.
+	form := map[string]any{
+		"hidden":             current.Hidden,
+		"lobby_connect_only": true,
+		"steam_group":        current.SteamGroup,
+		"custom_config":      current.CustomConfig,
+	}
+	request("update", admin, form, http.StatusOK)
+	if !read(admin, groups).LobbyConnectOnly {
+		t.Fatal("matching switch did not change")
+	}
+	checkFiles(directive)
+	read(guest.Code, serverConfigValueMask)
+
+	form["steam_group"] = "12345"
+	request("update", admin, form, http.StatusOK)
+	read(admin, "12345")
+	read(guest.Code, serverConfigValueMask)
+	checkFiles("sv_steamgroup \"12345\"")
+
+	for _, clear := range []map[string]string{{"steam_group": "   "}, {"steam_group": ""}, {}} {
+		request("update", admin, form, http.StatusOK)
+		request("update", admin, clear, http.StatusOK)
+		read(admin, "")
+		read(guest.Code, "")
+		checkFiles("")
 	}
 }
 

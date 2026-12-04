@@ -17,23 +17,26 @@ const DefaultMapHotReloadCommand = "update_addon_paths; mission_reload"
 const SteamCDNHost = "cdn.steamusercontent.com"
 
 type ManagerConfig struct {
-	EnableSelfService    bool              `json:"enable_self_service"`
-	LastSelfServiceTime  time.Time         `json:"last_self_service_time"`
-	EnablePlayerStats    bool              `json:"enable_player_stats"`
-	EnableMonitorHistory bool              `json:"enable_monitor_history"`
-	EnableVPKTrim        bool              `json:"enable_vpk_trim"`
-	MapImportPolicy      MapImportPolicy   `json:"map_import_policy"`
-	MapSyncPolicy        MapSyncPolicy     `json:"map_sync_policy"`
-	MapSyncProtection    MapSyncProtection `json:"map_sync_protection"`
-	MapHotReloadCommand  string            `json:"map_hot_reload_command"`
-	SteamCDNIP           string            `json:"steam_cdn_ip,omitempty"`
+	EnableSelfService     bool              `json:"enable_self_service"`
+	SelfServiceAccessType string            `json:"self_service_access_type"`
+	LastSelfServiceTime   time.Time         `json:"last_self_service_time"`
+	EnablePlayerStats     bool              `json:"enable_player_stats"`
+	EnableMonitorHistory  bool              `json:"enable_monitor_history"`
+	EnableVPKTrim         bool              `json:"enable_vpk_trim"`
+	MapImportPolicy       MapImportPolicy   `json:"map_import_policy"`
+	MapSyncPolicy         MapSyncPolicy     `json:"map_sync_policy"`
+	MapSyncProtection     MapSyncProtection `json:"map_sync_protection"`
+	MapHotReloadCommand   string            `json:"map_hot_reload_command"`
+	SteamCDNIP            string            `json:"steam_cdn_ip,omitempty"`
 	// DiskUsageLimitPercent 是地图上传与下载任务允许的磁盘使用率上限。
-	DiskUsageLimitPercent int `json:"disk_usage_limit_percent"`
+	DiskUsageLimitPercent int                `json:"disk_usage_limit_percent"`
+	MapCleanup            MapCleanupSettings `json:"map_cleanup"`
 }
 
 var (
-	managerConfig      *ManagerConfig
-	managerConfigMutex sync.RWMutex
+	managerConfig          *ManagerConfig
+	managerConfigMutex     sync.RWMutex
+	managerConfigLoadError error
 )
 
 func init() {
@@ -46,13 +49,16 @@ func LoadManagerConfig() {
 
 	managerConfig = &ManagerConfig{
 		EnableSelfService:     false,
+		SelfServiceAccessType: AuthAccessTemporary,
 		EnablePlayerStats:     true,
 		EnableMonitorHistory:  true,
 		EnableVPKTrim:         true,
 		MapHotReloadCommand:   DefaultMapHotReloadCommand,
 		SteamCDNIP:            "",
 		DiskUsageLimitPercent: DefaultDiskUsageLimitPercent,
+		MapCleanup:            MapCleanupSettings{RetentionDays: DefaultMapCleanupRetentionDays},
 	}
+	managerConfigLoadError = nil
 
 	if _, err := os.Stat(consts.ManagerConfigPath); os.IsNotExist(err) {
 		return
@@ -60,12 +66,33 @@ func LoadManagerConfig() {
 
 	data, err := os.ReadFile(consts.ManagerConfigPath)
 	if err != nil {
+		managerConfigLoadError = fmt.Errorf("读取面板配置失败: %w", err)
 		return
 	}
 
-	if err := json.Unmarshal(data, managerConfig); err != nil {
+	loaded := *managerConfig
+	stored := struct {
+		*ManagerConfig
+		AccessType json.RawMessage `json:"self_service_access_type"`
+	}{ManagerConfig: &loaded}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		managerConfigLoadError = fmt.Errorf("解析面板配置失败: %w", err)
 		return
 	}
+	if err := validateStoredMapCleanupConfig(data, loaded.MapCleanup); err != nil {
+		managerConfigLoadError = err
+		return
+	}
+	// Only a missing field is a legacy config. A malformed scope cannot grant a code.
+	if stored.AccessType != nil {
+		var accessType string
+		if err := json.Unmarshal(stored.AccessType, &accessType); err != nil || !validAuthAccessType(accessType) {
+			loaded.EnableSelfService = false
+		} else {
+			loaded.SelfServiceAccessType = accessType
+		}
+	}
+	managerConfig = &loaded
 
 	if !IsDiskUsageLimitPercentValid(managerConfig.DiskUsageLimitPercent) {
 		managerConfig.DiskUsageLimitPercent = DefaultDiskUsageLimitPercent
@@ -80,7 +107,13 @@ func LoadManagerConfig() {
 }
 
 func saveManagerConfig() error {
-	data, err := json.MarshalIndent(managerConfig, "", "  ")
+	return persistManagerConfig(managerConfig)
+}
+
+// persistManagerConfig writes a complete candidate without publishing it to readers.
+// Callers hold managerConfigMutex and publish only after this succeeds.
+func persistManagerConfig(candidate *ManagerConfig) error {
+	data, err := json.MarshalIndent(candidate, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -119,14 +152,32 @@ func GetSelfServiceConfig() ManagerConfig {
 }
 
 func SetSelfServiceEnable(enable bool) error {
+	return UpdateSelfServiceConfig(&enable, nil)
+}
+
+func UpdateSelfServiceConfig(enable *bool, accessType *string) error {
+	if enable == nil && accessType == nil {
+		return &AuthValidationError{"请提供自助授权开关或权限类型"}
+	}
+	if accessType != nil && !validAuthAccessType(*accessType) {
+		return &AuthValidationError{"无效的授权类型"}
+	}
 	managerConfigMutex.Lock()
 	defer managerConfigMutex.Unlock()
-	previous := managerConfig.EnableSelfService
-	managerConfig.EnableSelfService = enable
-	if err := saveManagerConfig(); err != nil {
-		managerConfig.EnableSelfService = previous
+	if managerConfigLoadError != nil {
+		return managerConfigLoadError
+	}
+	candidate := *managerConfig
+	if enable != nil {
+		candidate.EnableSelfService = *enable
+	}
+	if accessType != nil {
+		candidate.SelfServiceAccessType = *accessType
+	}
+	if err := persistManagerConfig(&candidate); err != nil {
 		return err
 	}
+	managerConfig = &candidate
 	return nil
 }
 

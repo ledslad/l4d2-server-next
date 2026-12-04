@@ -1,6 +1,7 @@
 package logic
 
 import (
+	"errors"
 	"fmt"
 	"l4d2-manager-next/consts"
 	"l4d2-manager-next/pkg/vpkmission"
@@ -15,15 +16,16 @@ type Campaign = vpkmission.Campaign
 type Chapter = vpkmission.Chapter
 
 type MapSummary struct {
-	Title        string            `json:"title"`
-	Campaigns    []string          `json:"campaigns"`
-	ChapterCount int               `json:"chapter_count"`
-	Error        string            `json:"error"`
-	Inspection   MapVPKInspection  `json:"inspection"`
-	Workshop     *WorkshopMeta     `json:"workshop,omitempty"`
-	CampaignKeys []MapCampaignKey  `json:"-"`
-	PlayProgress []MapPlayProgress `json:"play_progress,omitempty"`
-	DownloadedAt string            `json:"downloaded_at,omitempty"`
+	Title          string            `json:"title"`
+	Campaigns      []string          `json:"campaigns"`
+	ChapterCount   int               `json:"chapter_count"`
+	NoMissionFiles bool              `json:"-"`
+	Error          string            `json:"error"`
+	Inspection     MapVPKInspection  `json:"inspection"`
+	Workshop       *WorkshopMeta     `json:"workshop,omitempty"`
+	CampaignKeys   []MapCampaignKey  `json:"-"`
+	PlayProgress   []MapPlayProgress `json:"play_progress,omitempty"`
+	DownloadedAt   string            `json:"downloaded_at,omitempty"`
 }
 
 type MapCampaignKey struct {
@@ -176,6 +178,7 @@ func getMapSummary(mapName string) MapSummary {
 	campaigns, err := parseMapSummaryVPK(vpkPath)
 	if err != nil {
 		summary := newMapSummaryError(fmt.Sprintf("解析地图名称失败: %v", err))
+		summary.NoMissionFiles = errors.Is(err, vpkmission.ErrNoMissionFiles)
 		summary.Inspection = inspection
 		summary.Workshop = workshop
 		setCachedMapSummary(mapName, info, summary, nil)

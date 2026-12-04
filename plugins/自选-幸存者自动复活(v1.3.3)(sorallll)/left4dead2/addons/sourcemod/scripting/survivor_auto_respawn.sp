@@ -16,6 +16,8 @@ Handle
 ArrayList
 	g_aMeleeScripts;
 
+StringMap g_mDisconnectedRespawns;
+bool g_bRoundEnded;
 
 Address
 	g_pStatsCondition;
@@ -70,13 +72,21 @@ enum struct esPlayer
 
 	int iDynamic;
 	int iRespawned;
-	int iCountdown;
+	float fRespawnAt;
+	char steamId[24];
 	int iDeathModel;
 	int iSurvivorNothing;
 }
 
 esPlayer
 	g_esPlayer[MAXPLAYERS + 1];
+
+enum struct esDisconnectedRespawn
+{
+	float fRespawnAt;
+	int iDynamic;
+	int iRespawned;
+}
 
 static const char
 	g_sWeaponName[5][17][] =
@@ -247,7 +257,7 @@ public Plugin myinfo =
 	name = "Survivor Auto Respawn",
 	author = "sorallll",
 	description = "",
-	version = "1.3.3",
+	version = "1.3.3-local1",
 	url = "https://steamcommunity.com/id/sorallll"
 }
 
@@ -256,6 +266,7 @@ public void OnPluginStart()
 	vLoadGameData();
 
 	g_aMeleeScripts = new ArrayList(64);
+	g_mDisconnectedRespawns = new StringMap();
 
 	
 	g_hRespawnTime 			= 	CreateConVar("sar_respawn_survivor_time",		"10", 	"玩家自动复活的默认时间(秒).", CVAR_FLAGS);
@@ -300,6 +311,14 @@ public void OnPluginStart()
 	HookEvent("player_spawn", Event_PlayerSpawn, EventHookMode_Pre);
 	HookEvent("player_death", Event_PlayerDeath, EventHookMode_Pre);
 	HookEvent("player_bot_replace", Event_PlayerBotReplace, EventHookMode_Pre);
+
+	// 热加载时，已经在线的玩家不会再次触发进服回调。
+	vGetCvars();
+	for (int client = 1; client <= MaxClients; client++)
+	{
+		if (IsClientInGame(client))
+			OnClientPutInServer(client);
+	}
 }
 
 public void OnPluginEnd()
@@ -370,7 +389,29 @@ public void OnClientPutInServer(int client)
 {
 	g_esPlayer[client].iRespawned = 0;
 	g_esPlayer[client].iDynamic = g_iRespawnTime;
+	if (!IsFakeClient(client))
+		GetClientAuthId(client, AuthId_SteamID64, g_esPlayer[client].steamId, sizeof esPlayer::steamId);
 	SDKHook(client, SDKHook_WeaponDropPost, OnWeaponDropPost);
+}
+
+public void OnClientPostAdminCheck(int client)
+{
+	if (IsFakeClient(client) ||
+		!GetClientAuthId(client, AuthId_SteamID64, g_esPlayer[client].steamId, sizeof esPlayer::steamId))
+		return;
+
+	esDisconnectedRespawn state;
+	if (!g_mDisconnectedRespawns.GetArray(g_esPlayer[client].steamId, state, sizeof state))
+		return;
+
+	g_mDisconnectedRespawns.Remove(g_esPlayer[client].steamId);
+	g_esPlayer[client].iDynamic = state.iDynamic;
+	g_esPlayer[client].iRespawned = state.iRespawned;
+	if (state.fRespawnAt > 0.0)
+	{
+		g_esPlayer[client].fRespawnAt = state.fRespawnAt;
+		vStartRespawnTimer(client);
+	}
 }
 
 public void OnWeaponDropPost(int client, int weapon)
@@ -389,17 +430,40 @@ public void OnWeaponDropPost(int client, int weapon)
 
 public void OnClientDisconnect(int client)
 {
+	if (!g_bRoundEnded && g_esPlayer[client].steamId[0] &&
+		(g_esPlayer[client].fRespawnAt > 0.0 || g_esPlayer[client].iRespawned > 0))
+	{
+		esDisconnectedRespawn state;
+		state.fRespawnAt = g_esPlayer[client].fRespawnAt;
+		state.iDynamic = g_esPlayer[client].iDynamic;
+		state.iRespawned = g_esPlayer[client].iRespawned;
+		// 加载中再次掉线时，保留还没恢复到客户端的原记录。
+		g_mDisconnectedRespawns.SetArray(g_esPlayer[client].steamId, state, sizeof state, false);
+	}
+
+	g_esPlayer[client].steamId[0] = '\0';
 	delete g_esPlayer[client].hTimer;
+	g_esPlayer[client].fRespawnAt = 0.0;
+	delete g_esPlayer[client].hSurvivorNothing;
 	vRemoveSurvivorDeathModel(client);
 }
 
 public void OnMapEnd()
 {
+	g_bRoundEnded = true;
+	vResetRoundRespawns();
+}
+
+void vResetRoundRespawns()
+{
+	g_mDisconnectedRespawns.Clear();
 	for(int i = 1; i <= MaxClients; i++)
 	{
 		g_esPlayer[i].iRespawned = 0;
 		g_esPlayer[i].iDynamic = g_iRespawnTime;
+		g_esPlayer[i].fRespawnAt = 0.0;
 		delete g_esPlayer[i].hTimer;
+		delete g_esPlayer[i].hSurvivorNothing;
 	}
 }
 
@@ -410,18 +474,21 @@ void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
 
 void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
 {
-	for(int i = 1; i <= MaxClients; i++)
-		delete g_esPlayer[i].hTimer;
+	g_bRoundEnded = false;
+	vResetRoundRespawns();
 }
 
 void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast)
 {
-	if(g_iRespawnTime == 0 || g_iRespawnLimit == 0)
+	if(g_bRoundEnded || g_iRespawnTime == 0 || g_iRespawnLimit == 0)
 		return;
 
 	int client = GetClientOfUserId(event.GetInt("userid"));
 	if(client == 0 || !IsClientInGame(client))
 		return;
+
+	if (g_esPlayer[client].fRespawnAt > 0.0)
+		RequestFrame(Frame_CheckAliveSurvivor, GetClientUserId(client));
 
 	if(IsPlayerAlive(client))
 	{
@@ -429,19 +496,15 @@ void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast)
 		return;
 	}
 
-	if(g_esPlayer[client].hTimer != null || GetClientTeam(client) != 2 || (!g_bAllowSurvivorBot && IsFakeClient(client)))
+	if(GetClientTeam(client) != 2 || (!g_bAllowSurvivorBot && IsFakeClient(client)))
 		return;
 
-	if(bCalculateRespawnLimit(client))
-	{
-		delete g_esPlayer[client].hTimer;
-		g_esPlayer[client].hTimer = CreateTimer(1.0, tmrRespawnSurvivor, GetClientUserId(client), TIMER_REPEAT);
-	}
+	vScheduleRespawn(client);
 }
 
 void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)
 {
-	if(g_iRespawnTime == 0 || g_iRespawnLimit == 0)
+	if(g_bRoundEnded || g_iRespawnTime == 0 || g_iRespawnLimit == 0)
 		return;
 
 	int client = GetClientOfUserId(event.GetInt("userid"));
@@ -465,11 +528,7 @@ void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)
 		}
 	}
 
-	if(bCalculateRespawnLimit(client))
-	{
-		delete g_esPlayer[client].hTimer;
-		g_esPlayer[client].hTimer = CreateTimer(1.0, tmrRespawnSurvivor, GetClientUserId(client), TIMER_REPEAT);
-	}
+	vScheduleRespawn(client);
 }
 
 static int iGetIdlePlayerOfBot(int client)
@@ -484,60 +543,81 @@ static int iGetIdlePlayerOfBot(int client)
 
 void Event_PlayerBotReplace(Event event, char[] name, bool dontBroadcast)
 {
-	if(g_iRespawnTime == 0 || g_iRespawnLimit == 0 || !g_bAllowSurvivorBot)
+	if(g_bRoundEnded || g_iRespawnTime == 0 || g_iRespawnLimit == 0 || !g_bAllowSurvivorBot)
 		return;
 
 	int bot = GetClientOfUserId(event.GetInt("bot"));
-	if(!IsFakeClient(bot) || IsPlayerAlive(bot))
+	if(bot == 0 || !IsClientInGame(bot) || !IsFakeClient(bot) || IsPlayerAlive(bot))
 		return;
 
-	if(bCalculateRespawnLimit(bot))
+	vScheduleRespawn(bot);
+}
+
+void Frame_CheckAliveSurvivor(int userid)
+{
+	int client = GetClientOfUserId(userid);
+	if (client && IsClientInGame(client) && GetClientTeam(client) == 2 && IsPlayerAlive(client))
 	{
-		delete g_esPlayer[bot].hTimer;
-		g_esPlayer[bot].hTimer = CreateTimer(1.0, tmrRespawnSurvivor, GetClientUserId(bot), TIMER_REPEAT);
+		g_esPlayer[client].fRespawnAt = 0.0;
+		delete g_esPlayer[client].hTimer;
 	}
 }
 
-bool bCalculateRespawnLimit(int client)
+void vScheduleRespawn(int client)
 {
-	if(g_esPlayer[client].iRespawned >= g_iRespawnLimit)
+	if (g_esPlayer[client].fRespawnAt > 0.0)
+		return;
+
+	if (g_esPlayer[client].iRespawned >= g_iRespawnLimit)
 	{
-		if(!IsFakeClient(client))
+		if (!IsFakeClient(client))
 			PrintHintText(client, "复活次数已耗尽,请等待队友救援");
-
-		return false;
+		return;
 	}
 
-	g_esPlayer[client].iCountdown = g_esPlayer[client].iDynamic;
-	return true;
+	g_esPlayer[client].fRespawnAt = GetEngineTime() + float(g_esPlayer[client].iDynamic);
+	vStartRespawnTimer(client);
 }
 
-Action tmrRespawnSurvivor(Handle timer, int client)
+void vStartRespawnTimer(int client)
 {
-	if((client = GetClientOfUserId(client)) == 0)
+	if (g_esPlayer[client].hTimer == null)
+		g_esPlayer[client].hTimer = CreateTimer(1.0, tmrRespawnSurvivor, GetClientUserId(client), TIMER_REPEAT);
+}
+
+Action tmrRespawnSurvivor(Handle timer, int userid)
+{
+	int client = GetClientOfUserId(userid);
+	if (client == 0)
 		return Plugin_Stop;
 
-	if(IsClientInGame(client) && GetClientTeam(client) == 2 && !IsPlayerAlive(client))
+	if (IsClientInGame(client) && g_iRespawnTime != 0 && g_esPlayer[client].iRespawned < g_iRespawnLimit)
 	{
-		if(g_esPlayer[client].iCountdown > 0)
-		{
-			if(!IsFakeClient(client))
-				PrintCenterText(client, "你将在%d秒后复活(还剩%d次)", g_esPlayer[client].iCountdown, g_iRespawnLimit - g_esPlayer[client].iRespawned);
+		int team = GetClientTeam(client);
+		// 多人插件可能先让玩家进入旁观，再把他放进生还者队伍。
+		if (team != 2 && !IsFakeClient(client))
+			return Plugin_Continue;
 
-			g_esPlayer[client].iCountdown--;
-		}
-		else
+		if (team == 2 && !IsPlayerAlive(client))
 		{
-			vRespawnSurvivor(client);
+			int seconds = RoundToCeil(g_esPlayer[client].fRespawnAt - GetEngineTime());
+			if (seconds > 0)
+			{
+				if (!IsFakeClient(client))
+					PrintCenterText(client, "你将在%d秒后复活(还剩%d次)", seconds, g_iRespawnLimit - g_esPlayer[client].iRespawned);
+				return Plugin_Continue;
+			}
+
+			g_esPlayer[client].fRespawnAt = 0.0;
 			g_esPlayer[client].hTimer = null;
+			vRespawnSurvivor(client);
 			return Plugin_Stop;
 		}
-
-		return Plugin_Continue;
 	}
 
+	g_esPlayer[client].fRespawnAt = 0.0;
 	g_esPlayer[client].hTimer = null;
-	return Plugin_Stop;	
+	return Plugin_Stop;
 }
 
 void vRespawnSurvivor(int client)

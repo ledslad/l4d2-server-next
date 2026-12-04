@@ -13,7 +13,7 @@
     CloudUploadOutlined,
     ReloadOutlined,
   } from '@ant-design/icons-vue';
-  import { api } from '../services/api';
+  import { api, type PanelRelease } from '../services/api';
   import { useAuthStore } from '../stores/auth';
   import { useMonitorStore } from '../stores/monitor';
   import MapHotReloadSetting from '../components/settings/MapHotReloadSetting.vue';
@@ -21,6 +21,7 @@
   import DiskUsageLimitSetting from '../components/settings/DiskUsageLimitSetting.vue';
   import MapImportPolicySetting from '../components/settings/MapImportPolicySetting.vue';
   import SiteConfigSetting from '../components/settings/SiteConfigSetting.vue';
+  import MapAutoCleanupSetting from '../components/settings/MapAutoCleanupSetting.vue';
 
   type SettingsSection = 'statistics' | 'map-management' | 'about';
 
@@ -46,6 +47,10 @@
     } catch (error) { message.error(String(error)); }
     finally { checkingVersion.value = false; }
   };
+  const versionUpdate = ref<PanelRelease | null>(null);
+  const versionLine = ref<HTMLElement | null>(null);
+  const versionLineVisible = ref(false);
+  let versionObserver: IntersectionObserver | null = null;
   const enablePlayerStats = ref(false);
   const settingPlayerStats = ref(false);
   const enableMonitorHistory = ref(false);
@@ -287,6 +292,21 @@
     updateActiveSection();
   };
 
+  watch(versionLineVisible, async (visible, _, onCleanup) => {
+    if (!visible) return;
+
+    versionUpdate.value = null;
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+
+    try {
+      const { update } = await api.getPanelVersionUpdate(controller.signal);
+      if (!controller.signal.aborted) versionUpdate.value = update;
+    } catch (error) {
+      if (!controller.signal.aborted) console.error('Failed to check for a newer version:', error);
+    }
+  });
+
   watch(isAdmin, async (admin) => {
     if (!admin) {
       activeSection.value = 'about';
@@ -301,9 +321,16 @@
   onMounted(() => {
     void loadSettings();
     void nextTick(setupSectionTracking);
+    if (versionLine.value) {
+      versionObserver = new IntersectionObserver(([entry]) => {
+        versionLineVisible.value = entry?.isIntersecting ?? false;
+      });
+      versionObserver.observe(versionLine.value);
+    }
   });
 
   onUnmounted(() => {
+    versionObserver?.disconnect();
     teardownSectionTracking();
   });
 </script>
@@ -417,10 +444,11 @@
           >
             <div class="settings-heading">
               <h2><CloudUploadOutlined class="text-orange-500" /> 地图管理设置</h2>
-              <p>统一管理地图资源精简、磁盘保护、热重载指令和 Steam CDN 下载配置。</p>
+              <p>统一管理地图自动清理、资源精简、磁盘保护、热重载和下载配置。</p>
             </div>
 
             <div class="space-y-4">
+              <MapAutoCleanupSetting :active="isAdmin" />
               <section class="setting-section">
                 <div class="setting-row">
                   <div class="min-w-0">
@@ -471,7 +499,17 @@
                 <h3 class="setting-title mb-3"><InfoCircleOutlined /> 项目信息</h3>
                 <p class="break-words text-sm leading-7 text-gray-600 dark:text-gray-300">
                   L4D2 服务器管理工具<br />
-                  版本：{{ version || '加载中...' }}<br />
+                  <span ref="versionLine">版本：{{ version || '加载中...' }}</span>
+                  <span v-if="versionUpdate" class="ml-2 inline-block">
+                    检测到新版本
+                    <a
+                      :href="versionUpdate.url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="text-blue-500 hover:underline dark:text-blue-400"
+                    >v{{ versionUpdate.version.replace(/^v/, '') }}</a>
+                  </span>
+                  <br />
                   作者：LaoYutang<br />
                   社区维护：菜且爱玩（ledslad）<br />
                   本分支：<a href="https://github.com/ledslad/l4d2-server-next" target="_blank" rel="noopener noreferrer" class="break-all text-blue-500 hover:underline dark:text-blue-400">ledslad/l4d2-server-next</a><br />

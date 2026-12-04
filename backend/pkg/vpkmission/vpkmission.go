@@ -1,6 +1,7 @@
 package vpkmission
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -11,6 +12,8 @@ import (
 	"l4d2-manager-next/pkg/valve/vdf"
 	"l4d2-manager-next/pkg/valve/vpk"
 )
+
+var ErrNoMissionFiles = errors.New("contains no mission files")
 
 type Campaign struct {
 	Title    string
@@ -106,7 +109,7 @@ func ParseVPK(path string) ([]*Campaign, error) {
 	}
 
 	if !foundMission {
-		return nil, fmt.Errorf("vpk %s contains no mission files", filepath.Base(path))
+		return nil, fmt.Errorf("vpk %s %w", filepath.Base(path), ErrNoMissionFiles)
 	}
 	if len(campaigns) == 0 {
 		if len(missionErrors) > 0 {

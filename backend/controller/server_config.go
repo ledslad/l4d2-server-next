@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"errors"
 	"l4d2-manager-next/consts"
 	"l4d2-manager-next/logic"
@@ -24,16 +25,33 @@ type ServerConfigResponse struct {
 }
 
 type UpdateServerConfigRequest struct {
-	Hidden           bool     `json:"hidden"`
-	LobbyConnectOnly bool     `json:"lobby_connect_only"`
-	SteamGroup       string   `json:"steam_group"`
-	CustomConfig     []string `json:"custom_config"`
+	Hidden           bool            `json:"hidden"`
+	LobbyConnectOnly bool            `json:"lobby_connect_only"`
+	SteamGroup       json.RawMessage `json:"steam_group"`
+	CustomConfig     []string        `json:"custom_config"`
 }
 
 const (
 	CustomConfigMarker    = logic.ServerCustomConfigMarker
 	serverConfigValueMask = "********"
 )
+
+var steamGroupIDList = regexp.MustCompile(`^[0-9]+( *, *[0-9]+)*$`)
+
+func parseSubmittedSteamGroup(raw json.RawMessage) (string, bool) {
+	if raw == nil {
+		return "", true // Older callers may omit the field to clear it.
+	}
+	var value *string
+	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+		return "", false
+	}
+	list := strings.Trim(*value, " ")
+	if list != "" && !steamGroupIDList.MatchString(list) {
+		return "", false
+	}
+	return strings.ReplaceAll(list, " ", ""), true
+}
 
 func maskSteamGroupForResponse(c *gin.Context, steamGroup string) string {
 	role, _ := c.Get("role")
@@ -65,6 +83,7 @@ func GetServerConfig(c *gin.Context) {
 	lines := strings.Split(content, "\n")
 	resp.CustomConfig = logic.ExtractServerCustomConfig(content)
 	resp.FixedConfig = logic.ExtractRedactedServerFixedConfig(content)
+	resp.SteamGroup = maskSteamGroupForResponse(c, logic.ExtractServerSteamGroup(content))
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
@@ -92,15 +111,8 @@ func GetServerConfig(c *gin.Context) {
 					resp.LobbyConnectOnly = false
 				}
 			}
-		} else if strings.HasPrefix(trimmed, "sv_steamgroup") {
-			re := regexp.MustCompile(`"(\d+)"`)
-			matches := re.FindStringSubmatch(trimmed)
-			if len(matches) > 1 {
-				resp.SteamGroup = matches[1]
-			}
 		}
 	}
-	resp.SteamGroup = maskSteamGroupForResponse(c, resp.SteamGroup)
 
 	c.JSON(http.StatusOK, resp)
 }
@@ -118,6 +130,11 @@ func UpdateServerConfig(c *gin.Context) {
 		return
 	}
 	defer LogOp(c, "更新服务器配置")()
+	steamGroup, valid := parseSubmittedSteamGroup(req.SteamGroup)
+	if !valid {
+		FailWithError(c, http.StatusBadRequest, "Steam 组 ID 格式无效，请输入数字 ID，多个 ID 用英文逗号分隔，留空可清除")
+		return
+	}
 	normalizedCustomConfig, err := logic.NormalizeServerCustomConfig(req.CustomConfig)
 	if err != nil {
 		if errors.Is(err, logic.ErrUnboundServerConfigComment) {
@@ -131,7 +148,7 @@ func UpdateServerConfig(c *gin.Context) {
 	settings := logic.ServerConfigSettings{
 		Hidden:           req.Hidden,
 		LobbyConnectOnly: req.LobbyConnectOnly,
-		SteamGroup:       req.SteamGroup,
+		SteamGroup:       steamGroup,
 		CustomConfig:     req.CustomConfig,
 	}
 

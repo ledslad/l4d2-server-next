@@ -76,6 +76,10 @@ func NewDeletedMapRemoval(mapName string) DeletedMapRemoval {
 // An unfinished service deletion record is updated in place so one deletion
 // cannot produce duplicate records.
 func (removal DeletedMapRemoval) PersistDeletedMapRemoval(status, managerResponse string) error {
+	return removal.persistDeletedMapRemoval(status, managerResponse, "")
+}
+
+func (removal DeletedMapRemoval) persistDeletedMapRemoval(status, managerResponse, operationID string) error {
 	if removal.Filename == "" {
 		return fmt.Errorf("deleted map filename is empty")
 	}
@@ -113,9 +117,14 @@ func (removal DeletedMapRemoval) PersistDeletedMapRemoval(status, managerRespons
 		}
 		existingStatus, _ := existing["status"].(string)
 		existingFilename, _ := existing["filename"].(string)
-		if strings.EqualFold(existingFilename, removal.Filename) && existingStatus != "removed" {
+		if operationID != "" && existing["manager_operation_id"] == operationID {
+			return nil
+		}
+		if targetPath == "" && strings.EqualFold(existingFilename, removal.Filename) && existingStatus != "removed" {
 			targetPath = paths[index]
-			break
+			if operationID == "" {
+				break
+			}
 		}
 	}
 
@@ -134,6 +143,9 @@ func (removal DeletedMapRemoval) PersistDeletedMapRemoval(status, managerRespons
 		"manager_detail_error":  removal.ManagerDetailError,
 		"status":                status,
 		"manager_response":      managerResponse,
+	}
+	if operationID != "" {
+		record["manager_operation_id"] = operationID
 	}
 	if removal.WorkshopID != "" {
 		record["workshop_id"] = removal.WorkshopID

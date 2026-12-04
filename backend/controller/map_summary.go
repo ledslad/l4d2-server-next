@@ -8,6 +8,15 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func GetMapPackageRelations(c *gin.Context) {
+	items, err := logic.GetMapPackageRelations(c.Request.Context())
+	if err != nil {
+		FailWithError(c, http.StatusInternalServerError, "读取地图包关系失败")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
 func GetMapSummaries(c *gin.Context) {
 	var req struct {
 		Maps []string `json:"maps"`
