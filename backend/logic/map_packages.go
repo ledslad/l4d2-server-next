@@ -61,27 +61,22 @@ func GetMapPackageRelations(ctx context.Context) (map[string]MapPackageRelations
 		}
 	}
 
-	parents := make(map[string]bool)
-	hasResources := false
+	ids := make(map[string]bool, len(summaries))
 	for _, summary := range summaries {
-		if summary.ChapterCount > 0 {
-			parents[summary.Workshop.WorkshopID] = true
-		} else {
-			hasResources = true
-		}
+		ids[summary.Workshop.WorkshopID] = true
 	}
 	required := make(map[string][]string)
-	if hasResources && len(parents) > 0 {
+	if len(ids) > 1 {
 		lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		jobs := make(chan string, len(parents))
-		for id := range parents {
+		jobs := make(chan string, len(ids))
+		for id := range ids {
 			jobs <- id
 		}
 		close(jobs)
 		var workers sync.WaitGroup
 		var requiredMu sync.Mutex
-		for range min(len(parents), cap(workshopDependencySlots)) {
+		for range min(len(ids), cap(workshopDependencySlots)) {
 			workers.Go(func() {
 				for id := range jobs {
 					// Read cached relationships even when this refresh reaches its deadline.
@@ -194,17 +189,12 @@ func classifyMapPackages(summaries map[string]MapSummary, required map[string][]
 		byID[summary.Workshop.WorkshopID] = append(byID[summary.Workshop.WorkshopID], name)
 	}
 	for name, summary := range summaries {
-		if summary.ChapterCount == 0 {
-			continue
-		}
 		for _, id := range required[summary.Workshop.WorkshopID] {
 			if id == summary.Workshop.WorkshopID {
 				continue
 			}
 			for _, child := range byID[id] {
-				if summaries[child].ChapterCount == 0 {
-					link(name, child)
-				}
+				link(name, child)
 			}
 		}
 	}
@@ -219,7 +209,8 @@ func classifyMapPackages(summaries map[string]MapSummary, required map[string][]
 				parent = name
 			}
 		}
-		if parent == "" {
+		// A declared relationship takes precedence over a title-based guess.
+		if parent == "" || len(result[parent].DependencyOf) > 0 {
 			continue
 		}
 		for _, child := range parts {

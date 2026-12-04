@@ -72,6 +72,10 @@
   const mapPackages = ref<Record<string, MapPackageRelations>>({});
   const packageError = ref(false);
   let packageRequest: AbortController | undefined;
+  const packageDirections = [
+    { key: 'dependencies', label: '需要' },
+    { key: 'dependency_of', label: '被依赖' },
+  ] as const;
   const detailPackage = computed(() => mapPackages.value[detailMapName.value]);
 
   const loadMapPackages = async () => {
@@ -278,11 +282,11 @@
 
   const mapColumns = [
     { title: '地图名称', dataIndex: 'name', key: 'name' },
-    { title: '游玩进度', key: 'progress', width: 104 },
+    { title: '游玩进度', key: 'progress', width: '10%' },
     { title: '类型', key: 'type', width: 90 },
-    { title: '依赖于', key: 'dependency', width: 142 },
-    { title: '最近下载', key: 'downloaded', width: 150 },
-    { title: '大小', dataIndex: 'size', key: 'size', width: 90 },
+    { title: '包关系', key: 'dependency', width: '17%' },
+    { title: '最近下载', key: 'downloaded', width: '14%' },
+    { title: '大小', dataIndex: 'size', key: 'size', width: 104 },
     { title: '操作', key: 'action', width: 212, align: 'right' as const },
   ];
 
@@ -362,7 +366,7 @@
   const getMapSummaryTitle = (name: string) => mapSummaries.value[name]?.title || '';
   const getMapSummaryChapterCount = (name: string) => mapSummaries.value[name]?.chapter_count || 0;
   const canOpenMapDetail = (name: string) =>
-    getMapSummaryChapterCount(name) > 0 || !!mapSummaries.value[name]?.workshop;
+    getMapSummaryChapterCount(name) > 0 || !!mapSummaries.value[name]?.workshop || !!mapPackages.value[name];
   const getMapSummaryError = (name: string) => mapSummaries.value[name]?.error || '';
   const isMapSummaryLoading = (name: string) => !!mapSummaryLoading.value[name];
   const getMapSteamURL = (name: string) => getWorkshopSteamURL(mapSummaries.value[name]?.workshop);
@@ -706,8 +710,8 @@
                 </template>
               </template>
               <template v-else-if="column.key === 'type'">
-                <a-tag v-if="mapPackages[record.name]?.dependency_of?.length" color="geekblue" class="!m-0">依赖包</a-tag>
-                <a-tag v-else-if="getMapSummaryChapterCount(record.name) > 0" color="blue" class="!m-0">地图包</a-tag>
+                <a-tag v-if="mapPackages[record.name]?.dependency_of?.length && !(mapPackages[record.name]?.dependencies?.length && getMapSummaryChapterCount(record.name) > 0)" color="gold" class="!m-0">依赖包</a-tag>
+                <a-tag v-else-if="mapPackages[record.name]?.dependencies?.length || getMapSummaryChapterCount(record.name) > 0" color="blue" class="!m-0">地图包</a-tag>
                 <span
                   v-else-if="!isMapSummaryLoading(record.name) && getMapSummaryError(record.name)"
                   class="map-secondary"
@@ -716,15 +720,18 @@
                 <span v-else class="map-secondary">—</span>
               </template>
               <template v-else-if="column.key === 'dependency'">
-                <div v-if="mapPackages[record.name]?.dependency_of?.length" class="map-dependencies">
-                  <button
-                    v-for="parent in mapPackages[record.name]?.dependency_of"
-                    :key="parent.name"
-                    type="button"
-                    class="map-dependency text-blue-600 hover:underline dark:text-blue-400"
-                    :title="parent.title"
-                    @click="openMapDetail(parent.name)"
-                  >{{ parent.title }}</button>
+                <div v-if="mapPackages[record.name]" class="map-dependencies">
+                  <template v-for="direction in packageDirections" :key="direction.key">
+                    <div v-for="item in mapPackages[record.name]?.[direction.key]" :key="item.name" class="map-relation">
+                      <span class="map-secondary">{{ direction.label }}</span>
+                      <button
+                        type="button"
+                        class="map-dependency text-blue-600 hover:underline dark:text-blue-400"
+                        :title="item.title"
+                        @click="openMapDetail(item.name)"
+                      >{{ item.title }}</button>
+                    </div>
+                  </template>
                 </div>
                 <span v-else class="map-secondary">—</span>
               </template>
@@ -735,7 +742,7 @@
                 </div>
               </template>
               <template v-else-if="column.key === 'size'">
-                <span class="text-xs text-gray-500 dark:text-gray-400">{{ record.size }}</span>
+                <span class="map-secondary map-size">{{ record.size }}</span>
               </template>
               <template v-else-if="column.key === 'action'">
                 <a-space :size="2" class="map-catalog-actions">
@@ -871,16 +878,18 @@
               :preview-failed="isPreviewFailed(detailWorkshop)"
               @image-error="markPreviewFailed"
             />
-            <section v-if="detailPackage?.dependencies?.length || detailPackage?.dependency_of?.length" class="space-y-2">
-              <h3 class="font-semibold">{{ detailPackage.dependency_of?.length ? '依赖归属' : '已安装的依赖包' }}</h3>
-              <ul class="space-y-1">
-                <li v-for="item in detailPackage.dependency_of || detailPackage.dependencies" :key="item.name">
-                  <button type="button" class="text-left text-blue-600 hover:underline dark:text-blue-400" @click="openMapDetail(item.name)">
-                    {{ item.title }} <span v-if="item.title !== item.name" class="text-xs text-gray-500">{{ item.name }}</span>
-                  </button>
-                </li>
-              </ul>
-            </section>
+            <template v-for="direction in packageDirections" :key="direction.key">
+              <section v-if="detailPackage?.[direction.key]?.length" class="space-y-2">
+                <h3 class="font-semibold">{{ direction.key === 'dependencies' ? '需要的文件' : '依赖此文件的包' }}</h3>
+                <ul class="space-y-1">
+                  <li v-for="item in detailPackage[direction.key]" :key="item.name">
+                    <button type="button" class="text-left text-blue-600 hover:underline dark:text-blue-400" @click="openMapDetail(item.name)">
+                      {{ item.title }} <span v-if="item.title !== item.name" class="text-xs text-gray-500">{{ item.name }}</span>
+                    </button>
+                  </li>
+                </ul>
+              </section>
+            </template>
             <a-alert v-if="detailError" type="warning" show-icon :message="detailError" />
             <a-alert v-if="!detailProgressAvailable" type="warning" show-icon message="游玩记录暂不可用" />
             <section v-for="progress in detailProgress" :key="progress.first_map" class="space-y-2">
@@ -988,6 +997,28 @@
 </template>
 
 <style scoped>
+  .maps-list {
+    container-type: inline-size;
+  }
+
+  .map-catalog-table {
+    --map-cover-width: 64px;
+    --map-cover-height: 44px;
+    --map-cell-padding: 10px;
+    --map-row-text-size: 12px;
+    --map-title-size: 14px;
+  }
+
+  @container (min-width: 74rem) {
+    .map-catalog-table {
+      --map-cover-width: clamp(76px, 6cqi, 100px);
+      --map-cover-height: clamp(51px, 4cqi, 66px);
+      --map-cell-padding: clamp(12px, 1cqi, 18px);
+      --map-row-text-size: 14px;
+      --map-title-size: 16px;
+    }
+  }
+
   .map-catalog-table :deep(.ant-table) {
     overflow: hidden;
     border: 1px solid var(--ant-color-border-secondary, #dce2ea);
@@ -997,13 +1028,13 @@
   :global(.dark .map-catalog-table .ant-table) { border-color: #334155; }
 
   .map-catalog-table :deep(.ant-table-thead > tr > th) {
-    font-size: 12px;
+    font-size: var(--map-row-text-size);
     white-space: nowrap;
   }
 
   .map-catalog-table :deep(.ant-table-thead > tr > th),
   .map-catalog-table :deep(.ant-table-tbody > tr > td) {
-    padding: 10px;
+    padding: var(--map-cell-padding);
   }
 
   .map-catalog-table :deep(.ant-table-tbody > tr:last-child > td) {
@@ -1020,7 +1051,7 @@
     align-items: center;
     gap: 4px;
     margin-top: 6px;
-    padding-inline-start: 76px;
+    padding-inline-start: calc(var(--map-cover-width) + 12px);
     font-size: 12px;
   }
 
@@ -1030,19 +1061,29 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 2px;
+    gap: 3px;
     min-width: 0;
-    font-size: 12px;
+    font-size: var(--map-row-text-size);
   }
 
   .map-progress + .map-progress { margin-top: 6px; }
   .map-progress :deep(.ant-tag) { margin: 0; }
   .map-timestamp { white-space: nowrap; }
+  .map-size { white-space: nowrap; font-size: var(--map-row-text-size); }
   .map-timestamp > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .map-secondary { color: var(--ant-color-text-secondary, #6b7280); }
   :global(.dark .map-catalog-table .map-secondary) { color: #94a3b8; }
 
+  .map-relation {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    max-width: 100%;
+    white-space: nowrap;
+  }
+
   .map-dependency {
+    min-width: 0;
     display: block;
     max-width: 100%;
     overflow: hidden;

@@ -50,9 +50,9 @@ func TestClassifyMapPackages(t *testing.T) {
 		"1000000003": {"1000000001"},
 	})
 	want := map[string]MapPackageRelations{
-		"campaign.vpk":  {Dependencies: []MapPackageReference{{"resources.vpk", "Resources"}}},
-		"another.vpk":   {Dependencies: []MapPackageReference{{"resources.vpk", "Resources"}}},
-		"resources.vpk": {DependencyOf: []MapPackageReference{{"another.vpk", "Another"}, {"campaign.vpk", "Campaign"}}},
+		"campaign.vpk":  {Dependencies: []MapPackageReference{{"another.vpk", "Another"}, {"resources.vpk", "Resources"}}, DependencyOf: []MapPackageReference{{"resources.vpk", "Resources"}}},
+		"another.vpk":   {Dependencies: []MapPackageReference{{"resources.vpk", "Resources"}}, DependencyOf: []MapPackageReference{{"campaign.vpk", "Campaign"}}},
+		"resources.vpk": {DependencyOf: []MapPackageReference{{"another.vpk", "Another"}, {"campaign.vpk", "Campaign"}}, Dependencies: []MapPackageReference{{"campaign.vpk", "Campaign"}}},
 		"split1.vpk":    {DependencyOf: []MapPackageReference{{"split2.vpk", "Split (Part 2 of 2)"}}},
 		"split2.vpk":    {Dependencies: []MapPackageReference{{"split1.vpk", "Split (Part 1 of 2)"}}},
 	}
@@ -82,7 +82,11 @@ func TestGetMapPackageRelationsIncludesVPKWithoutMissionFiles(t *testing.T) {
 	workshopDependencyCache.Store("1000000051", cachedWorkshopDependencies{
 		ids: []string{"1000000052", "1000000053"}, expires: time.Now().Add(time.Hour),
 	})
-	t.Cleanup(func() { workshopDependencyCache.Delete("1000000051") })
+	workshopDependencyCache.Store("1000000052", cachedWorkshopDependencies{expires: time.Now().Add(time.Hour)})
+	t.Cleanup(func() {
+		workshopDependencyCache.Delete("1000000051")
+		workshopDependencyCache.Delete("1000000052")
+	})
 	items, err := GetMapPackageRelations(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -92,5 +96,46 @@ func TestGetMapPackageRelationsIncludesVPKWithoutMissionFiles(t *testing.T) {
 	}
 	if got := items["resources.vpk"].DependencyOf; !reflect.DeepEqual(got, []MapPackageReference{{"campaign.vpk", "Campaign"}}) {
 		t.Fatalf("resources dependency owners = %#v", got)
+	}
+}
+
+func TestGetMapPackageRelationsUsesDawnsDeceptionWorkshopDirection(t *testing.T) {
+	addons := setupMapSummaryTestPaths(t)
+	resetMapSummaryCacheForTest()
+	t.Cleanup(resetMapSummaryCacheForTest)
+	const part1 = "3478461158"
+	const part2 = "3478934394"
+	const title1 = "虚伪黎明(Dawn's Deception)PART1"
+	const title2 = "虚伪黎明(Dawn's Deception)PART2"
+	part1Path := filepath.Join(addons, part1+".vpk")
+	part2Path := filepath.Join(addons, part2+".vpk")
+	writeMapDetailTestVPK(t, part1Path, map[string]string{"maps/dawnsdeception01.bsp": "BSP"})
+	writeMapDetailTestVPK(t, part2Path, map[string]string{
+		"missions/dawnsdeception.txt": `"mission" { "DisplayTitle" "Dawn's Deception" "modes" { "coop" { "1" { "Map" "dawnsdeception01" } } } }`,
+	})
+	if err := os.WriteFile(consts.MapListFilePath, []byte(part1+".vpk\n"+part2+".vpk\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for path, meta := range map[string]WorkshopMeta{
+		part1Path: {WorkshopID: part1, Title: title1},
+		part2Path: {WorkshopID: part2, Title: title2},
+	} {
+		if err := SaveWorkshopMetaForVPK(path, meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	workshopDependencyCache.Store(part1, cachedWorkshopDependencies{ids: []string{part2}, expires: time.Now().Add(time.Hour)})
+	workshopDependencyCache.Store(part2, cachedWorkshopDependencies{expires: time.Now().Add(time.Hour)})
+	t.Cleanup(func() {
+		workshopDependencyCache.Delete(part1)
+		workshopDependencyCache.Delete(part2)
+	})
+	got, err := GetMapPackageRelations(context.Background())
+	want := map[string]MapPackageRelations{
+		part1 + ".vpk": {Dependencies: []MapPackageReference{{part2 + ".vpk", title2}}},
+		part2 + ".vpk": {DependencyOf: []MapPackageReference{{part1 + ".vpk", title1}}},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, %v, want %#v", got, err, want)
 	}
 }
