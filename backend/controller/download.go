@@ -522,34 +522,14 @@ func (dt *downloadTask) downloadAttempt(taskContext context.Context) error {
 		return nil
 	}
 
-	// 检查是否为VPK文件（魔数检查）
-	if f, err := os.Open(filePath); err == nil {
-		magic := make([]byte, 4)
-		if _, err := io.ReadFull(f, magic); err == nil {
-			if strings.HasPrefix(http.DetectContentType(magic), "image/") {
-				f.Close()
-				dt.markFailed("下载文件是图片，请检查工坊 ID 或下载链接")
-				return nil
-			}
-			// VPK Signature: 0x55aa1234 (Little Endian: 34 12 aa 55)
-			if magic[0] == 0x34 && magic[1] == 0x12 && magic[2] == 0xaa && magic[3] == 0x55 {
-				f.Close() // 关闭以便重命名
-				// 如果不是以.vpk结束，则添加后缀
-				if filepath.Ext(filePath) != ".vpk" {
-					newPath := filePath + ".vpk"
-					if err := os.Rename(filePath, newPath); err == nil {
-						filePath = newPath
-						dt.mu.Lock()
-						dt.filename = filepath.Base(newPath)
-						dt.mu.Unlock()
-					}
-				}
-			} else {
-				f.Close()
-			}
-		} else {
-			f.Close()
-		}
+	signature, err := readMapFileSignature(filePath)
+	if err != nil {
+		dt.markImportFailed(err)
+		return nil
+	}
+	if strings.HasPrefix(http.DetectContentType([]byte(signature)), "image/") {
+		dt.markFailed("下载文件是图片，请检查工坊 ID 或下载链接")
+		return nil
 	}
 
 	if taskContext.Err() != nil {
@@ -561,26 +541,19 @@ func (dt *downloadTask) downloadAttempt(taskContext context.Context) error {
 		dt.markFailed("授权码已失效，无法安装下载的地图")
 		return nil
 	}
-	processedFiles, err := ProcessFile(filePath)
+	if signature == vpkFileSignature && !strings.EqualFold(filepath.Ext(fileName), ".vpk") {
+		fileName += ".vpk"
+	}
+	processedFiles, err := processMapFile(filePath, fileName, dt.workshopMeta)
 	if err != nil {
 		dt.markImportFailed(err)
 		return nil
 	}
-	if dt.workshopMeta != nil {
-		for _, processedName := range processedFiles {
-			vpkPath := filepath.Join(consts.AddonsBasePath, processedName)
-			if err := logic.SaveWorkshopMetaForVPK(vpkPath, *dt.workshopMeta); err != nil {
-				rollbackErr := rollbackInstalledMaps(processedFiles)
-				if rollbackErr != nil {
-					dt.markFailed(fmt.Sprintf("保存工坊元数据失败: %v；撤销地图安装失败: %v", err, rollbackErr))
-				} else {
-					dt.markFailed(fmt.Sprintf("保存工坊元数据失败，已撤销地图安装: %v", err))
-				}
-				return nil
-			}
-		}
+	if len(processedFiles) == 1 && (signature == vpkFileSignature || strings.EqualFold(filepath.Ext(fileName), ".vpk")) {
+		dt.mu.Lock()
+		dt.filename = processedFiles[0]
+		dt.mu.Unlock()
 	}
-
 	dt.saveSuccessfulInstall(processedFiles)
 	dt.markCompleted()
 	return nil
@@ -713,14 +686,11 @@ func (dt *downloadTask) determineFileName(resp *http.Response) string {
 		}
 	}
 
-	// 2. 从URL中提取文件名
-	// 移除查询参数
-	url := strings.Split(dt.url, "?")[0]
-	// 提取最后一部分作为文件名
-	parts := strings.Split(url, "/")
-	if len(parts) > 0 {
-		name := parts[len(parts)-1]
-		if name != "" {
+	// Decode only the final path component, including URLs with escaped dots.
+	sourceURL, err := url.Parse(dt.url)
+	if err == nil {
+		escapedPath := sourceURL.EscapedPath()
+		if name, err := url.PathUnescape(escapedPath[strings.LastIndexByte(escapedPath, '/')+1:]); err == nil {
 			return name
 		}
 	}

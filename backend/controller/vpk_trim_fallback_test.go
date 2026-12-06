@@ -51,8 +51,8 @@ func TestFinalizeVpkFileFallsBackToOriginalWhenTrimUnsupported(t *testing.T) {
 		t.Fatalf("write source: %v", err)
 	}
 
-	if err := finalizeVpkFile(sourcePath, "unsupported.vpk"); err != nil {
-		t.Fatalf("finalizeVpkFile() error = %v", err)
+	if _, err := processMapFile(sourcePath, "unsupported.vpk", nil); err != nil {
+		t.Fatalf("processMapFile() error = %v", err)
 	}
 
 	destPath := filepath.Join(addonsPath, "unsupported.vpk")

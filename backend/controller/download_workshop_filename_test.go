@@ -2,11 +2,13 @@ package controller
 
 import (
 	"bytes"
+	"l4d2-manager-next/consts"
 	"l4d2-manager-next/logic"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -100,6 +102,36 @@ func TestOrdinaryDownloadsKeepCallerFilename(t *testing.T) {
 	t.Cleanup(task.Cancel)
 	if got := task.GetFilename(); got != "ordinary-map.vpk" {
 		t.Fatalf("ordinary filename = %q", got)
+	}
+}
+
+func TestDownloadAutomaticallySavesFinalMapName(t *testing.T) {
+	setupDownloadConfigControllerTest(t)
+	if err := logic.SetVPKTrimEnable(false); err != nil {
+		t.Fatal(err)
+	}
+	_, addons := setupRemoveTestPaths(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(archivePayload())
+	}))
+	defer server.Close()
+	task := newDownloadTask(server.URL+"/Map%2Ev2%2E0", "", "", nil, make(chan struct{}, 1))
+	t.Cleanup(task.Cancel)
+	select {
+	case <-task.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download did not finish")
+	}
+	const want = "Map-v2-0.vpk"
+	if task.GetStatus() != DOWNLOAD_STATUS_COMPLETED || task.GetFilename() != want {
+		t.Fatalf("status %d, filename %q, message %q", task.GetStatus(), task.GetFilename(), task.GetMessage())
+	}
+	list, err := os.ReadFile(consts.MapListFilePath)
+	if err != nil || strings.TrimSpace(string(list)) != want {
+		t.Fatalf("map list = %q, %v", list, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(addons, want)); err != nil || !bytes.Equal(got, archivePayload()) {
+		t.Fatalf("installed VPK differs: %v", err)
 	}
 }
 

@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -119,31 +118,5 @@ func TestRenameRejectsStaleTargetMetaWithoutMovingVPK(t *testing.T) {
 	}
 	if _, err := os.Stat(newPath); !os.IsNotExist(err) {
 		t.Fatalf("new VPK unexpectedly exists: %v", err)
-	}
-}
-
-func TestRollbackInstalledMapsRemovesFilesAndRecords(t *testing.T) {
-	_, addonsPath := setupRemoveTestPaths(t)
-	vpkPath := filepath.Join(addonsPath, "failed.vpk")
-	if err := os.WriteFile(vpkPath, []byte("map"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(logic.MapMetaPath(vpkPath), []byte(`{"workshop_id":"123734884"}`), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(consts.MapListFilePath, []byte("failed.vpk\nother.vpk\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := rollbackInstalledMaps([]string{"failed.vpk"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{vpkPath, logic.MapMetaPath(vpkPath)} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("rolled back file still exists: %s: %v", path, err)
-		}
-	}
-	data, err := os.ReadFile(consts.MapListFilePath)
-	if err != nil || strings.Contains(string(data), "failed.vpk") || !strings.Contains(string(data), "other.vpk") {
-		t.Fatalf("maplist = %q, err = %v", string(data), err)
 	}
 }

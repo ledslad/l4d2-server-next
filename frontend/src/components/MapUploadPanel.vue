@@ -408,13 +408,12 @@
       :multiple="true"
       :customRequest="customRequest"
       :showUploadList="false"
-      accept=".vpk,.zip,.rar,.7z"
     >
       <p class="ant-upload-drag-icon">
         <InboxOutlined />
       </p>
       <p class="ant-upload-text">点击或拖拽上传地图文件</p>
-      <p class="ant-upload-hint">支持 .vpk, .zip, .rar, .7z 格式</p>
+      <p class="ant-upload-hint">支持 VPK、ZIP、RAR、7z。VPK 文件缺少扩展名时会自动补齐。</p>
     </a-upload-dragger>
 
     <div v-if="fileList.length > 0" class="space-y-2 mt-4">

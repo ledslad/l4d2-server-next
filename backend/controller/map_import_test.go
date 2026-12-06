@@ -356,15 +356,17 @@ func TestMapImportListFailureRemovesNewInspectionStore(t *testing.T) {
 	oldPublish := publishMapImportList
 	publishMapImportList = func(string, []byte, os.FileMode) error { return errors.New("injected map list failure") }
 	t.Cleanup(func() { publishMapImportList = oldPublish })
-	source := filepath.Join(root, "map.vpk")
+	source := filepath.Join(root, "map.v1.0.vpk")
 	if err := os.WriteFile(source, mapImportVPK(t, map[string][]byte{"missions/map.txt": []byte("metadata")}), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ProcessFile(source); err == nil {
+	if _, err := processMapFile(source, filepath.Base(source), &logic.WorkshopMeta{WorkshopID: "123734884"}); err == nil {
 		t.Fatal("expected map list failure")
 	}
-	if _, err := os.Stat(filepath.Join(addons, "map.vpk")); !os.IsNotExist(err) {
-		t.Fatal("failed import left a map")
+	for _, name := range []string{"map-v1-0.vpk", "map-v1-0.meta"} {
+		if _, err := os.Stat(filepath.Join(addons, name)); !os.IsNotExist(err) {
+			t.Fatalf("failed import left %s: %v", name, err)
+		}
 	}
 	if _, err := os.Stat(consts.MapVPKInspectionsPath); !os.IsNotExist(err) {
 		t.Fatal("failed import left a new inspection store")

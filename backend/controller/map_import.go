@@ -19,11 +19,12 @@ type preparedMapImport struct {
 }
 
 type mapImportBatch struct {
-	policy     logic.MapImportPolicy
-	trim       bool
-	maps       []preparedMapImport
-	violations []logic.MapImportViolation
-	cleanups   []func()
+	policy       logic.MapImportPolicy
+	trim         bool
+	maps         []preparedMapImport
+	violations   []logic.MapImportViolation
+	cleanups     []func()
+	workshopMeta *logic.WorkshopMeta
 }
 
 func newMapImportBatch() *mapImportBatch {
@@ -36,7 +37,8 @@ func (batch *mapImportBatch) cleanup() {
 	}
 }
 
-func (batch *mapImportBatch) add(sourcePath, cleanName string) error {
+func (batch *mapImportBatch) add(sourcePath, filename string) error {
+	cleanName := sanitizeMapVPKFilename(filename)
 	if _, err := logic.NormalizeMapVPKName(cleanName); err != nil {
 		return err
 	}
@@ -129,6 +131,12 @@ func (batch *mapImportBatch) commit() (names []string, returnErr error) {
 		} else if !os.IsNotExist(err) {
 			return nil, err
 		}
+		metaName := logic.MapMetaPath(candidate.name)
+		if _, err := os.Lstat(filepath.Join(consts.AddonsBasePath, metaName)); err == nil {
+			return nil, fmt.Errorf("目标地图元数据 %s 已经存在", metaName)
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
 		info, err := os.Stat(candidate.path)
 		if err != nil {
 			return nil, err
@@ -167,7 +175,7 @@ func (batch *mapImportBatch) commit() (names []string, returnErr error) {
 		content += candidate.name + "\n"
 		names = append(names, candidate.name)
 	}
-	if err := logic.RecordInstalledMapsLocked(names, func() error {
+	if err := logic.RecordInstalledMapsLocked(names, batch.workshopMeta, func() error {
 		return logic.CommitMapVPKInspections(entries, func() error {
 			return publishMapImportList(consts.MapListFilePath, []byte(content), mode)
 		})

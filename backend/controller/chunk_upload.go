@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -496,12 +495,6 @@ func UploadMerge(c *gin.Context) {
 		return
 	}
 	cleanFilename := sanitizeFilename(filename)
-	vpkReg := regexp.MustCompile(`(?i)\.(vpk|zip|rar|7z)$`)
-	if !vpkReg.MatchString(cleanFilename) {
-		_ = removeUploadTempDir(uploadId)
-		FailWithError(c, http.StatusBadRequest, "错误的文件类型，只支持vpk, zip, rar, 7z文件")
-		return
-	}
 	mergedPath, mergeErr := mergeUploadChunks(c.Request.Context(), task, tempPath, cleanFilename, meta)
 	if mergeErr != nil {
 		if mergeErr.discard {
@@ -548,9 +541,13 @@ func UploadMerge(c *gin.Context) {
 		err.respond(c)
 		return
 	}
-	files, processErr := ProcessFile(mergedPath)
+	files, processErr := processMapFile(mergedPath, filename, nil)
 	if processErr != nil {
 		_ = removeUploadTempDir(uploadId)
+		if errors.Is(processErr, errUnsupportedMapFile) {
+			FailWithError(c, http.StatusBadRequest, "%v", processErr)
+			return
+		}
 		failMapImport(c, processErr)
 		return
 	}

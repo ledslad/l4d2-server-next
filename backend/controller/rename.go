@@ -64,7 +64,7 @@ func RenameMap(c *gin.Context) {
 	}
 
 	for _, name := range mapList {
-		if name == newName {
+		if name != oldName && strings.EqualFold(sanitizeMapVPKFilename(name), newName) {
 			FailWithError(c, http.StatusBadRequest, "地图 %s 已经存在", newName)
 			return
 		}
@@ -138,10 +138,7 @@ func sanitizeMapRenameFilename(name string) string {
 	if name == "" {
 		return ""
 	}
-	if !strings.HasSuffix(strings.ToLower(name), ".vpk") {
-		name += ".vpk"
-	}
-	return sanitizeFilename(name)
+	return sanitizeMapVPKFilename(name)
 }
 
 func readMapList() ([]string, error) {

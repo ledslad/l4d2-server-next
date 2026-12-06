@@ -497,7 +497,7 @@
 </script>
 
 <template>
-  <div class="h-full">
+  <div class="maps-page h-full">
     <a-tabs v-model:activeKey="activeTab" type="card">
       <a-tab-pane key="local" tab="地图管理">
         <div class="maps-list grid min-w-0 gap-4">
@@ -851,7 +851,7 @@
               @pressEnter="submitRenameMap"
             />
             <div class="text-xs text-gray-400 dark:text-gray-500">
-              保存时会自动清理特殊字符，未填写 .vpk 时会自动补齐。
+              保存时会清理特殊字符，将文件名中的额外句点改成连字符，并自动补齐 .vpk。
             </div>
           </div>
         </a-modal>
@@ -1005,6 +1005,12 @@
 </template>
 
 <style scoped>
+  .maps-page {
+    width: 100%;
+    max-width: 1180px;
+    margin-inline: auto;
+  }
+
   .maps-list {
     container-type: inline-size;
   }
@@ -1015,6 +1021,12 @@
     --map-cell-padding: 10px;
     --map-row-text-size: 12px;
     --map-title-size: 14px;
+    --map-group-border: #aec4e3;
+    --map-group-leading-border: #769dd1;
+    --map-group-leading-tint: rgb(22 108 235 / 15%);
+    --map-group-member-tint: rgb(26 114 238 / 6%);
+    --map-group-leading-text: #183d73;
+    --map-group-shadow: rgb(58 107 179 / 12%);
   }
 
   @container (min-width: 74rem) {
@@ -1033,6 +1045,14 @@
     border-radius: 8px;
   }
 
+  :global(.dark .map-catalog-table) {
+    --map-group-border: #365682;
+    --map-group-leading-border: #628bc6;
+    --map-group-leading-tint: rgb(69 135 245 / 23%);
+    --map-group-member-tint: rgb(69 135 245 / 10%);
+    --map-group-leading-text: #c7ddff;
+    --map-group-shadow: rgb(0 0 0 / 22%);
+  }
   :global(.dark .map-catalog-table .ant-table) { border-color: #334155; }
 
   .map-catalog-table :deep(.ant-table-thead > tr > th) {
@@ -1050,16 +1070,27 @@
   }
 
   .map-catalog-table :deep(.ant-table-tbody > .package-group > td) {
-    background: rgb(22 119 255 / 4%);
+    --map-group-row-tint: var(--map-group-member-tint);
+    background-image: linear-gradient(var(--map-group-row-tint), var(--map-group-row-tint));
+    box-shadow:
+      inset var(--map-group-left, 0px) 0 var(--map-group-border),
+      inset var(--map-group-right, 0px) 0 var(--map-group-border),
+      inset 0 var(--map-group-top, 0px) var(--map-group-leading-border),
+      inset 0 var(--map-group-bottom, 0px) var(--map-group-border),
+      inset 5px 0 8px -5px var(--map-group-shadow-left, transparent),
+      inset -5px 0 8px -5px var(--map-group-shadow-right, transparent),
+      inset 0 5px 8px -5px var(--map-group-shadow-top, transparent),
+      inset 0 -5px 8px -5px var(--map-group-shadow-bottom, transparent);
   }
-
-  .map-catalog-table :deep(.ant-table-tbody > .package-group > td:first-child) {
-    box-shadow: inset 3px 0 rgb(22 119 255 / 32%);
+  .map-catalog-table :deep(.ant-table-tbody > .package-group > td:first-child) { --map-group-left: 1px; --map-group-shadow-left: var(--map-group-shadow); }
+  .map-catalog-table :deep(.ant-table-tbody > .package-group > td:last-child) { --map-group-right: -1px; --map-group-shadow-right: var(--map-group-shadow); }
+  .map-catalog-table :deep(.ant-table-tbody > .package-group-start > td) {
+    --map-group-top: 1px;
+    --map-group-row-tint: var(--map-group-leading-tint);
+    --map-group-shadow-top: var(--map-group-shadow);
   }
-
-  .map-catalog-table :deep(.ant-table-tbody > .package-group-start:not(:first-child) > td) {
-    border-top: 1px solid rgb(22 119 255 / 24%);
-  }
+  .map-catalog-table :deep(.ant-table-tbody > .package-group-start .map-copy strong) { color: var(--map-group-leading-text); }
+  .map-catalog-table :deep(.ant-table-tbody > .package-group-end > td) { --map-group-bottom: -1px; --map-group-shadow-bottom: var(--map-group-shadow); }
 
   .map-pagination {
     display: flex;

@@ -116,6 +116,7 @@ type mapLifecycleJournal struct {
 	Quarantine     string             `json:"quarantine,omitempty"`
 	RemovedMap     *DeletedMapRemoval `json:"removed_map,omitempty"`
 	RenameMeta     bool               `json:"rename_meta,omitempty"`
+	ImportMeta     bool               `json:"import_meta,omitempty"`
 	FilePresent    bool               `json:"file_present"`
 	Before         mapLifecycleStore  `json:"before"`
 	After          mapLifecycleStore  `json:"after"`
@@ -427,7 +428,7 @@ func SetMapLockedLocked(name string, locked bool, expectedRevision ...string) (M
 // publication. The caller has installed exclusive new files and must roll them
 // back on an ordinary error. ErrMapLifecycleCommitUncertain instead requires
 // retaining them until journal recovery. publish must not expose a partial list.
-func RecordInstalledMapsLocked(names []string, publish func() error) error {
+func RecordInstalledMapsLocked(names []string, meta *WorkshopMeta, publish func() error) error {
 	if err := RecoverMapLifecycleLocked(); err != nil {
 		return err
 	}
@@ -439,6 +440,7 @@ func RecordInstalledMapsLocked(names []string, publish func() error) error {
 	if err != nil {
 		return err
 	}
+	journal.ImportMeta = meta != nil
 	root, err := os.OpenRoot(consts.AddonsBasePath)
 	if err != nil {
 		return err
@@ -448,6 +450,11 @@ func RecordInstalledMapsLocked(names []string, publish func() error) error {
 	for _, name := range names {
 		if hasMapLifecycleName(journal.BeforeList, name) {
 			return fmt.Errorf("地图 %s 已经存在", name)
+		}
+		if journal.ImportMeta {
+			if _, err := root.Lstat(MapMetaPath(name)); !os.IsNotExist(err) {
+				return fmt.Errorf("目标地图元数据已存在或无法检查: %s", MapMetaPath(name))
+			}
 		}
 		info, err := statMapLifecycleFile(root, name)
 		if err != nil {
@@ -467,6 +474,13 @@ func RecordInstalledMapsLocked(names []string, publish func() error) error {
 		journal.After.Maps[name] = record
 	}
 	return commitMapLifecycleJournalLocked(journal, func() error {
+		if meta != nil {
+			for _, name := range names {
+				if err := SaveWorkshopMetaForVPK(filepath.Join(consts.AddonsBasePath, name), *meta); err != nil {
+					return fmt.Errorf("保存地图 %s 的工坊元数据失败: %w", name, err)
+				}
+			}
+		}
 		if err := writeMapLifecycleJSON(mapLifecyclePath(), journal.After); err != nil {
 			return err
 		}
@@ -925,6 +939,11 @@ func recoverMapLifecycleJournalLocked(journal mapLifecycleJournal) error {
 				}
 				if err != nil || !sameMapLifecycleFile(journal.After.Maps[name], info) {
 					return mapLifecycleError(fmt.Errorf("导入回滚时地图文件变化: %s", name))
+				}
+				if journal.ImportMeta {
+					if err := root.Remove(MapMetaPath(name)); err != nil && !os.IsNotExist(err) {
+						return mapLifecycleError(err)
+					}
 				}
 				if err := root.Remove(name); err != nil {
 					return mapLifecycleError(err)

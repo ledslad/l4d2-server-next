@@ -55,7 +55,8 @@ export function packageGroupRowClasses<T extends { name: string }>(groups: T[][]
   for (const group of groups) {
     if (group.length < 2) continue;
     for (const [index, file] of group.entries()) {
-      classes.set(file.name, index === 0 ? 'package-group package-group-start' : 'package-group');
+      const edge = index === 0 ? ' package-group-start' : index === group.length - 1 ? ' package-group-end' : '';
+      classes.set(file.name, `package-group${edge}`);
     }
   }
   return classes;

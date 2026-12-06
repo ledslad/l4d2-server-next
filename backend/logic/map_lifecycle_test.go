@@ -49,7 +49,7 @@ func writeLifecycleTestMap(t *testing.T, name string, imported bool) MapLifecycl
 	publish := func() error { return os.WriteFile(consts.MapListFilePath, append(list, []byte(name+"\n")...), 0644) }
 	if imported {
 		MapLifecycleMutex.Lock()
-		err = RecordInstalledMapsLocked([]string{name}, publish)
+		err = RecordInstalledMapsLocked([]string{name}, nil, publish)
 		MapLifecycleMutex.Unlock()
 	} else {
 		err = publish()
@@ -225,7 +225,7 @@ func TestMapLifecycleImportFailureAndPreparedRecovery(t *testing.T) {
 				}
 			} else {
 				MapLifecycleMutex.Lock()
-				err := RecordInstalledMapsLocked([]string{"new.vpk"}, func() error { return errors.New("list publication failed") })
+				err := RecordInstalledMapsLocked([]string{"new.vpk"}, nil, func() error { return errors.New("list publication failed") })
 				MapLifecycleMutex.Unlock()
 				if err == nil {
 					t.Fatal("expected import failure")
@@ -381,7 +381,7 @@ func TestMapLifecycleCommitMarkerFailureRemainsRecoverable(t *testing.T) {
 				return originalWriter(path, data, mode)
 			}
 			MapLifecycleMutex.Lock()
-			err := RecordInstalledMapsLocked([]string{"map.vpk"}, func() error { return os.WriteFile(consts.MapListFilePath, []byte("map.vpk\n"), 0644) })
+			err := RecordInstalledMapsLocked([]string{"map.vpk"}, nil, func() error { return os.WriteFile(consts.MapListFilePath, []byte("map.vpk\n"), 0644) })
 			MapLifecycleMutex.Unlock()
 			if !errors.Is(err, ErrMapLifecycleCommitUncertain) {
 				t.Fatalf("uncertain result: %v", err)

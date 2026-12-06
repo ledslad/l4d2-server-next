@@ -18,6 +18,7 @@ import (
 )
 
 var chineseDecoder = mahonia.NewDecoder("gbk")
+var errUnsupportedMapFile = errors.New("不支持的文件类型，只支持vpk, zip, rar, 7z文件")
 
 // checkMapExists 检查地图文件是否已存在
 func checkMapExists(filename string) error {
@@ -28,7 +29,7 @@ func checkMapExists(filename string) error {
 			return errors.New("获取地图记录文件失败")
 		}
 		for _, mapName := range strings.Split(string(maps), "\n") {
-			if mapName == filename {
+			if strings.TrimSpace(mapName) != "" && strings.EqualFold(sanitizeMapVPKFilename(mapName), filename) {
 				return errors.New("地图 " + filename + " 已经存在")
 			}
 		}
@@ -75,16 +76,6 @@ func createVPKProcessingTempFile(cleanName string) (string, func(), error) {
 	return filepath.Join(tempDir, cleanName), cleanup, nil
 }
 
-func finalizeVpkFile(sourcePath, cleanName string) error {
-	batch := newMapImportBatch()
-	defer batch.cleanup()
-	if err := batch.add(sourcePath, cleanName); err != nil {
-		return err
-	}
-	_, err := batch.commit()
-	return err
-}
-
 // sanitizeFilename preserves the source basename and only replaces characters
 // that cannot safely be represented on supported filesystems.
 func sanitizeFilename(filename string) string {
@@ -108,6 +99,24 @@ func sanitizeFilename(filename string) string {
 	cleanName = truncateFilenamePart(cleanName, 180)
 
 	return cleanName + ext
+}
+
+// A dot in the VPK stem can prevent the Linux game from mounting it.
+// Keep this separate from validation of existing files and archive names.
+func sanitizeMapVPKFilename(filename string) string {
+	filename = mapSourceBasename(filename)
+	ext := filepath.Ext(filename)
+	if strings.EqualFold(ext, ".vpk") {
+		filename = strings.TrimSuffix(filename, ext)
+	} else {
+		ext = ".vpk"
+	}
+	stem := strings.Trim(filename, " .")
+	return sanitizeFilename(strings.ReplaceAll(stem, ".", "-") + ext)
+}
+
+func mapSourceBasename(filename string) string {
+	return filepath.Base(strings.ReplaceAll(strings.TrimSpace(filename), "\\", "/"))
 }
 
 func sanitizeFileExtension(ext string) string {
@@ -147,43 +156,51 @@ func isWindowsReservedFilename(name string) bool {
 
 // ProcessFile 处理文件（vpk或zip或rar或7z），统一的文件处理入口
 func ProcessFile(filePath string) ([]string, error) {
-	fileName := filepath.Base(filePath)
-
-	// 检查文件类型
-	vpkReg := regexp.MustCompile(`(?i)\.vpk$`)
-	zipReg := regexp.MustCompile(`(?i)\.zip$`)
-	rarReg := regexp.MustCompile(`(?i)\.rar$`)
-	sevenZipReg := regexp.MustCompile(`(?i)\.7z$`)
-
-	if !vpkReg.MatchString(fileName) && !zipReg.MatchString(fileName) && !rarReg.MatchString(fileName) && !sevenZipReg.MatchString(fileName) {
-		return nil, errors.New("不支持的文件类型，只支持vpk, zip, rar, 7z文件")
-	}
-
-	// 处理zip文件 - 解压并提取vpk文件
-	if zipReg.MatchString(fileName) {
-		return ProcessZipFile(filePath)
-	}
-
-	// 处理rar文件
-	if rarReg.MatchString(fileName) {
-		return ProcessRarFile(filePath)
-	}
-
-	// 处理7z文件
-	if sevenZipReg.MatchString(fileName) {
-		return Process7zFile(filePath)
-	}
-
-	// 处理vpk文件 - 直接移动到目标目录
-	if vpkReg.MatchString(fileName) {
-		return ProcessVpkFile(filePath)
-	}
-
-	return nil, nil
+	return processMapFile(filePath, filepath.Base(filePath), nil)
 }
 
-// ProcessZipFile 处理zip文件，解压并提取vpk文件
-func ProcessZipFile(zipPath string) ([]string, error) {
+func processMapFile(filePath, filename string, meta *logic.WorkshopMeta) ([]string, error) {
+	filename = mapSourceBasename(filename)
+	batch := newMapImportBatch()
+	batch.workshopMeta = meta
+	defer batch.cleanup()
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".vpk":
+		return batch.installVPK(filePath, filename)
+	case ".zip":
+		return batch.installZip(filePath)
+	case ".rar":
+		return batch.installRar(filePath)
+	case ".7z":
+		return batch.install7z(filePath)
+	}
+	signature, err := readMapFileSignature(filePath)
+	if err != nil {
+		return nil, err
+	}
+	if signature == vpkFileSignature {
+		return batch.installVPK(filePath, filename)
+	}
+	return nil, errUnsupportedMapFile
+}
+
+const vpkFileSignature = "\x34\x12\xaa\x55"
+
+func readMapFileSignature(filePath string) (string, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	var header [4]byte
+	n, err := io.ReadFull(file, header[:])
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return "", err
+	}
+	return string(header[:n]), nil
+}
+
+func (batch *mapImportBatch) installZip(zipPath string) ([]string, error) {
 	// 打开zip文件
 	reader, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -192,9 +209,6 @@ func ProcessZipFile(zipPath string) ([]string, error) {
 	defer reader.Close()
 
 	vpkReg := regexp.MustCompile(`(?i)\.vpk$`)
-	var extractedFiles []string
-	batch := newMapImportBatch()
-	defer batch.cleanup()
 
 	// 解压vpk文件
 	for _, f := range reader.File {
@@ -202,11 +216,8 @@ func ProcessZipFile(zipPath string) ([]string, error) {
 		if f.NonUTF8 {
 			name = chineseDecoder.ConvertString(f.Name)
 		}
-		if vpkReg.MatchString(name) {
-			// 清理文件名
-			cleanName := sanitizeFilename(filepath.Base(name))
-
-			tempPath, cleanup, err := createVPKProcessingTempFile(cleanName)
+		if !f.FileInfo().IsDir() && vpkReg.MatchString(name) {
+			tempPath, cleanup, err := createVPKProcessingTempFile("entry.vpk")
 			if err != nil {
 				return nil, err
 			}
@@ -216,25 +227,23 @@ func ProcessZipFile(zipPath string) ([]string, error) {
 				return nil, fmt.Errorf("解压文件失败: %v", err)
 			}
 
-			if err := batch.add(tempPath, cleanName); err != nil {
+			if err := batch.add(tempPath, name); err != nil {
 				cleanup()
 				return nil, err
 			}
 			cleanup()
 
-			extractedFiles = append(extractedFiles, cleanName)
 		}
 	}
 
-	if len(extractedFiles) == 0 {
+	if len(batch.maps) == 0 {
 		return nil, errors.New("zip文件中未找到vpk文件")
 	}
 
 	return batch.commit()
 }
 
-// ProcessRarFile 处理rar文件
-func ProcessRarFile(rarPath string) ([]string, error) {
+func (batch *mapImportBatch) installRar(rarPath string) ([]string, error) {
 	// 打开rar文件
 	file, err := os.Open(rarPath)
 	if err != nil {
@@ -248,9 +257,6 @@ func ProcessRarFile(rarPath string) ([]string, error) {
 	}
 
 	vpkReg := regexp.MustCompile(`(?i)\.vpk$`)
-	var extractedFiles []string
-	batch := newMapImportBatch()
-	defer batch.cleanup()
 
 	for {
 		header, err := rr.Next()
@@ -266,10 +272,7 @@ func ProcessRarFile(rarPath string) ([]string, error) {
 		}
 
 		if vpkReg.MatchString(header.Name) {
-			// 清理文件名
-			cleanName := sanitizeFilename(filepath.Base(header.Name))
-
-			tempPath, cleanup, err := createVPKProcessingTempFile(cleanName)
+			tempPath, cleanup, err := createVPKProcessingTempFile("entry.vpk")
 			if err != nil {
 				return nil, err
 			}
@@ -279,25 +282,23 @@ func ProcessRarFile(rarPath string) ([]string, error) {
 				return nil, fmt.Errorf("写入文件失败: %w", err)
 			}
 
-			if err := batch.add(tempPath, cleanName); err != nil {
+			if err := batch.add(tempPath, header.Name); err != nil {
 				cleanup()
 				return nil, err
 			}
 			cleanup()
 
-			extractedFiles = append(extractedFiles, cleanName)
 		}
 	}
 
-	if len(extractedFiles) == 0 {
+	if len(batch.maps) == 0 {
 		return nil, errors.New("rar文件中未找到vpk文件")
 	}
 
 	return batch.commit()
 }
 
-// Process7zFile 处理7z文件
-func Process7zFile(sevenZipPath string) ([]string, error) {
+func (batch *mapImportBatch) install7z(sevenZipPath string) ([]string, error) {
 	r, err := sevenzip.OpenReader(sevenZipPath)
 	if err != nil {
 		return nil, fmt.Errorf("打开7z文件失败: %v", err)
@@ -305,21 +306,15 @@ func Process7zFile(sevenZipPath string) ([]string, error) {
 	defer r.Close()
 
 	vpkReg := regexp.MustCompile(`(?i)\.vpk$`)
-	var extractedFiles []string
-	batch := newMapImportBatch()
-	defer batch.cleanup()
 
 	for _, f := range r.File {
-		if vpkReg.MatchString(f.Name) {
-			// 清理文件名
-			cleanName := sanitizeFilename(filepath.Base(f.Name))
-
+		if !f.FileInfo().IsDir() && vpkReg.MatchString(f.Name) {
 			rc, err := f.Open()
 			if err != nil {
 				return nil, fmt.Errorf("打开7z内部文件失败: %v", err)
 			}
 
-			tempPath, cleanup, err := createVPKProcessingTempFile(cleanName)
+			tempPath, cleanup, err := createVPKProcessingTempFile("entry.vpk")
 			if err != nil {
 				rc.Close()
 				return nil, err
@@ -332,37 +327,27 @@ func Process7zFile(sevenZipPath string) ([]string, error) {
 			}
 			rc.Close()
 
-			if err := batch.add(tempPath, cleanName); err != nil {
+			if err := batch.add(tempPath, f.Name); err != nil {
 				cleanup()
 				return nil, err
 			}
 			cleanup()
 
-			extractedFiles = append(extractedFiles, cleanName)
 		}
 	}
 
-	if len(extractedFiles) == 0 {
+	if len(batch.maps) == 0 {
 		return nil, errors.New("7z文件中未找到vpk文件")
 	}
 
 	return batch.commit()
 }
 
-// ProcessVpkFile 暂存、检查并提交单个 VPK。
-func ProcessVpkFile(vpkPath string) ([]string, error) {
-	fileName := filepath.Base(vpkPath)
-	// 移除temp_前缀（如果存在）
-	fileName = strings.TrimPrefix(fileName, "temp_")
-	// 移除merged_前缀（如果存在）
-	fileName = strings.TrimPrefix(fileName, "merged_")
-	cleanName := sanitizeFilename(fileName)
-
-	if err := finalizeVpkFile(vpkPath, cleanName); err != nil {
+func (batch *mapImportBatch) installVPK(vpkPath, filename string) ([]string, error) {
+	if err := batch.add(vpkPath, filename); err != nil {
 		return nil, err
 	}
-
-	return []string{cleanName}, nil
+	return batch.commit()
 }
 
 func writeReaderToFile(reader io.Reader, dest string, perm os.FileMode) error {
