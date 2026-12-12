@@ -276,8 +276,12 @@ public Action Command_QueueProtocol(int client, int args)
 			PrintToServer("[MapQueue] 队列已变化，请刷新后重试。");
 		else if (g_iEditor != 0)
 			PrintToServer("[MapQueue] 有管理员正在游戏内编辑，稍后再试。");
-		else
-			ApplyQueueCommand(action, map, args);
+		else if (StrEqual(action, "preview"))
+            PreviewGeneratedQueue(args);
+        else if (StrEqual(action, "applygenerated"))
+            ApplyGeneratedQueue(args);
+        else
+            ApplyQueueCommand(action, map, args);
 	}
 	return Plugin_Handled;
 }
@@ -464,4 +468,102 @@ void ApplyQueueCommand(const char[] action, const char[] map, int args)
 	}
 	else
 		PrintToServer("[MapQueue] 当前无法执行队列操作。");
+}
+
+// A preview is transient, expires after five minutes, and is bound to a queue revision.
+ArrayList g_GeneratedQueue;
+int g_GeneratedToken;
+int g_GeneratedRevision;
+int g_GeneratedAt;
+
+void PreviewGeneratedQueue(int args)
+{
+    char scope[24], order[24];
+    GetCmdArg(2, scope, sizeof scope);
+    GetCmdArg(3, order, sizeof order);
+    if (args != 4 || (!StrEqual(scope, "all") && !StrEqual(scope, "unfinished")) ||
+        (!StrEqual(order, "name") && !StrEqual(order, "random")))
+    {
+        PrintToServer("[MapQueue] 生成参数无效。");
+        return;
+    }
+    if (StrEqual(scope, "unfinished") && g_ProgressDB == null)
+    {
+        PrintToServer("[MapQueue] 游玩记录不可用，无法筛选未通关战役。");
+        return;
+    }
+    StringMap completed = new StringMap();
+    if (StrEqual(scope, "unfinished"))
+    {
+        DBResultSet won = SQL_Query(g_ProgressDB, "SELECT DISTINCT lower(first_map) FROM clist_events WHERE kind='completed'");
+        if (won == null)
+        {
+            delete completed;
+            PrintToServer("[MapQueue] 读取通关记录失败。");
+            return;
+        }
+        char code[64];
+        while (won.FetchRow()) { won.FetchString(0, code, sizeof code); completed.SetValue(code, 1); }
+        delete won;
+    }
+    RefreshCurrentCampaign();
+    ArrayList candidate = new ArrayList(sizeof CampaignEntry);
+    BuildCustomCampaignList(candidate, true);
+    CampaignEntry entry;
+    StringMap seen = new StringMap();
+    for (int i = candidate.Length-1; i >= 0; i--)
+    {
+        candidate.GetArray(i, entry);
+        int value;
+        if (completed.GetValue(entry.firstMap, value) || seen.GetValue(entry.firstMap, value)) candidate.Erase(i);
+        else seen.SetValue(entry.firstMap, 1);
+    }
+    delete seen;
+    delete completed;
+    if (StrEqual(order, "random"))
+        for (int i = candidate.Length-1; i > 0; i--) candidate.SwapAt(i, GetRandomInt(0, i));
+    delete g_GeneratedQueue;
+    g_GeneratedQueue = candidate;
+    g_GeneratedToken = GetRandomInt(1, 2147483646);
+    g_GeneratedRevision = g_QueueRevision;
+    g_GeneratedAt = GetTime();
+    PrintToServer("CLIST_PREVIEW %d %d", g_GeneratedToken, g_GeneratedRevision);
+    PrintToServer("MQ_LIST {\"record\":\"begin\",\"schema\":1,\"state\":\"stopped\",\"active_count\":0,\"pending_count\":%d,\"item_count\":%d}", candidate.Length, candidate.Length);
+    for (int i = 0; i < candidate.Length; i++) { candidate.GetArray(i, entry); PrintQueueItem(i, entry, entry.firstMap, false); }
+    PrintToServer("MQ_LIST {\"record\":\"end\",\"schema\":1,\"item_count\":%d}", candidate.Length);
+}
+
+void ApplyGeneratedQueue(int args)
+{
+    char token[24], mode[16];
+    GetCmdArg(2, token, sizeof token);
+    GetCmdArg(3, mode, sizeof mode);
+    if (args != 4 || (!StrEqual(mode, "append") && !StrEqual(mode, "replace")))
+    { PrintToServer("[MapQueue] 生成参数无效。"); return; }
+    if (g_GeneratedQueue == null || StringToInt(token) != g_GeneratedToken || g_GeneratedRevision != g_QueueRevision || GetTime()-g_GeneratedAt > 300)
+    { PrintToServer("[MapQueue] 生成预览已过期，请重新预览。"); return; }
+    ArrayList replacement = new ArrayList(sizeof CampaignEntry);
+    if (StrEqual(mode, "append")) CopyCampaignList(g_Queue, replacement);
+    CampaignEntry entry, resolved;
+    RefreshCurrentCampaign();
+    ArrayList catalog = new ArrayList(sizeof CampaignEntry);
+    BuildCustomCampaignList(catalog, false);
+    for (int i = 0; i < g_GeneratedQueue.Length; i++)
+    {
+        g_GeneratedQueue.GetArray(i, entry);
+        int index = FindCampaignByMission(catalog, entry.mission);
+        if (index != -1) catalog.GetArray(index, resolved);
+        if (index == -1 || !StrEqual(resolved.firstMap, entry.firstMap, false) || StrEqual(entry.mission, g_sCurrentMission, false))
+        { delete catalog; delete replacement; PrintToServer("[MapQueue] 地图目录或当前战役已变化，请重新预览。"); return; }
+        if (FindCampaignByMission(replacement, entry.mission) == -1) replacement.PushArray(entry);
+    }
+    delete catalog;
+    CopyCampaignList(replacement, g_Queue);
+    delete replacement;
+    delete g_GeneratedQueue;
+    g_GeneratedToken = 0;
+    g_bHasList = true;
+    SaveQueue();
+    if (g_bActive && !g_bPaused) { ClearMapChangerNextMap(); ApplyQueueNextMap(); }
+    PrintToServer("[MapQueue] 待播放列表已保存。");
 }

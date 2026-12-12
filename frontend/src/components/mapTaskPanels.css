@@ -1,0 +1,135 @@
+.map-task-panel {
+  --task-line: #e4e9ef;
+  --task-muted: #606e81;
+  --task-soft: #f5f7fa;
+  --task-accent: #1765d9;
+  --task-tint: #edf5ff;
+  --task-success: #158259;
+  --task-error: #bd343b;
+  container-type: inline-size;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.dark .map-task-panel {
+  --task-line: #334155;
+  --task-muted: #a8b5c7;
+  --task-soft: #192336;
+  --task-accent: #86b8ff;
+  --task-tint: #203955;
+  --task-success: #65d9a2;
+  --task-error: #ffa2a2;
+}
+
+.map-task-panel .task-toolbar,
+.map-task-panel .task-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.map-task-panel .task-toolbar > :is(.ant-btn, .ant-input, .ant-input-affix-wrapper) {
+  height: 38px;
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+.map-task-panel .task-toolbar > .ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.map-task-panel .task-summary {
+  gap: 6px 16px;
+  color: var(--task-muted);
+  font-size: 13px;
+}
+
+.map-task-panel .task-summary > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.map-task-panel .task-summary b {
+  font-weight: 600;
+  color: var(--color-gray-900);
+}
+
+.dark .map-task-panel .task-summary b {
+  color: var(--color-gray-100);
+}
+
+.map-task-panel .task-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--task-line);
+  border-radius: 8px;
+}
+
+.map-task-panel .task-row {
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+}
+
+.map-task-panel .task-row + .task-row {
+  border-top: 1px solid var(--task-line);
+}
+
+.map-task-panel .task-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--task-muted);
+}
+
+.map-task-panel .task-label {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  color: var(--task-accent);
+  background: var(--task-tint);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.map-task-panel .task-empty {
+  padding: 36px 12px;
+  text-align: center;
+  color: var(--task-muted);
+}
+
+.map-task-panel .task-empty > .anticon {
+  display: block;
+  margin-bottom: 10px;
+  font-size: 28px;
+}
+
+@container (max-width: 600px) {
+  .map-task-panel .task-toolbar {
+    gap: 8px;
+  }
+
+  .map-task-panel .task-toolbar > .ant-btn {
+    padding-inline: 10px;
+  }
+
+  .map-task-panel .task-summary {
+    gap: 5px 12px;
+    font-size: 12px;
+  }
+
+  .map-task-panel .task-row {
+    padding: 10px;
+  }
+}

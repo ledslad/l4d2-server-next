@@ -1,5 +1,20 @@
 import { useAuthStore, type AuthRole } from '../stores/auth';
 
+export interface SteamPlayerLookup {
+  status: 'ok' | 'game_stats_unavailable' | 'profile_private' | 'player_not_found'
+    | 'upstream_rate_limited' | 'upstream_failure' | 'service_unavailable';
+  player?: {
+    steamid64: string;
+    nickname?: string;
+    avatar_url?: string;
+  };
+  game?: {
+    playtime_seconds?: number;
+    overview?: Record<string, number>;
+    weapons?: Record<string, Record<string, number>>;
+  };
+}
+
 export type TempAccessType = 'temporary' | 'map_upload_only';
 
 export interface SiteConfig {
@@ -246,6 +261,49 @@ export interface Plugin {
   has_config: boolean;
 }
 
+export interface PluginConfigBackupItem {
+  file_name: string;
+  name: string;
+  value: string;
+}
+
+export interface PluginConfigBackupCandidate extends PluginConfigBackupItem {
+  baseline_value: string | null;
+  changed: boolean;
+  description?: string;
+}
+
+export interface PluginConfigBackupTargetRef {
+  plugin_name: string;
+  deployment_id: string;
+}
+
+export interface PluginConfigBackupSummary {
+  id: string;
+  plugin_name: string;
+  note?: string;
+  created_at: number;
+  item_count: number;
+}
+
+export interface PluginConfigBackupDetail extends PluginConfigBackupSummary {
+  items: PluginConfigBackupItem[];
+}
+
+export interface PluginConfigBackupPreviewItem extends PluginConfigBackupItem {
+  current_value: string | null;
+  status: 'ready' | 'same' | 'missing' | 'incompatible';
+  reason?: string;
+}
+
+export interface PluginConfigBackupPreview {
+  id: string;
+  plugin_name: string;
+  target: PluginConfigBackupTargetRef;
+  preview_token: string;
+  items: PluginConfigBackupPreviewItem[];
+}
+
 export interface TextConfigFile {
   path: string;
   size: number;
@@ -358,6 +416,8 @@ export interface MapMissionDetail {
 }
 
 export interface MapPlayProgress {
+  best_chapter: number;
+  best_completed_chapters: number;
   first_map: string;
   title: string;
   status: string;
@@ -386,6 +446,12 @@ export interface MapWorkshopMeta {
 }
 
 export type MapQueueRunState = 'stopped' | 'armed' | 'running' | 'delay' | 'paused';
+
+export interface MapQueuePreview {
+  token: number;
+  revision: number;
+  items: MapQueueItem[];
+}
 
 export interface MapQueueItem {
   index: number;
@@ -480,6 +546,7 @@ export interface MapGlobalScriptUpdateResponse {
 }
 
 export interface MapSummaryItem {
+  play_progress_available?: boolean;
   play_progress?: MapPlayProgress[];
   downloaded_at?: string;
   title: string;
@@ -495,6 +562,13 @@ export interface MapPackageReference {
   title: string;
 }
 
+export interface LibraryRow {
+  id: string;
+  name: string;
+  workshop_id: string;
+  library: { group_id: string; role: string; chapter_count?: number; title: string; author_name?: string; part?: number; part_total?: number };
+}
+
 export interface MapPackageRelations {
   has_chapters?: boolean;
   dependency_of?: MapPackageReference[];
@@ -502,7 +576,18 @@ export interface MapPackageRelations {
 }
 
 export interface MapSummaryResponse {
+  play_progress_available?: boolean;
   items: Record<string, MapSummaryItem>;
+}
+
+export interface WorkshopGallery {
+  title?: string;
+  description?: string;
+  author_name?: string;
+  subscriptions?: number;
+  favorited?: number;
+  updated_at?: string;
+  previews?: Array<{ type: string; url?: string; thumb?: string }>;
 }
 
 export interface MapLifecycleItem {
@@ -766,6 +851,22 @@ export interface PanelRelease {
 }
 
 class ApiService {
+  async workshopGallery(name: string, id: string, signal: AbortSignal): Promise<WorkshopGallery | null> {
+    const response = await this.get('/maps/gallery', { name, id, kind: 'detail' }, signal);
+    if (response.status === 204 || response.status === 404) return null;
+    if (!response.ok) throw new Error('工坊详情暂不可用');
+    return response.json();
+  }
+
+  async workshopImage(name: string, id: string, index: number, thumb: boolean, v: string, signal: AbortSignal) {
+    const response = await this.get('/maps/gallery', {
+      name, id, v, ...(index >= 0 ? { index } : {}), ...(thumb ? { size: 'thumb' } : {}),
+    }, signal);
+    if (response.status === 204 || response.status === 404) return null;
+    if (!response.ok) throw new Error('工坊图片暂不可用');
+    return response.blob();
+  }
+
   private getCredential() {
     const authStore = useAuthStore();
     return authStore.password;
@@ -858,12 +959,11 @@ class ApiService {
     return null;
   }
 
-  async post(url: string, data?: Record<string, any>, signal?: AbortSignal) {
-    const fd = this.createFormData(data);
+  async post(url: string, data?: Record<string, any> | null, signal?: AbortSignal) {
     const response = await fetch(url, {
       method: 'POST',
       headers: this.createAuthHeaders(),
-      body: fd,
+      body: data === null ? undefined : this.createFormData(data),
       signal,
     });
 
@@ -891,7 +991,7 @@ class ApiService {
     return response;
   }
 
-  async postJson(url: string, data: any, headers?: Record<string, string>) {
+  async postJson(url: string, data: any, headers?: Record<string, string>, signal?: AbortSignal) {
     const response = await fetch(url, {
       method: 'POST',
       headers: {
@@ -900,6 +1000,7 @@ class ApiService {
         ...headers,
       },
       body: JSON.stringify(data),
+      signal,
     });
 
     this.handleResponseError(response.status);
@@ -943,9 +1044,8 @@ class ApiService {
     return response.json();
   }
 
-  async getStatus() {
-    // Authenticated request
-    const response = await this.post('/rcon/getstatus');
+  async getStatus(signal?: AbortSignal) {
+    const response = await this.post('/rcon/getstatus', undefined, signal);
     if (!response.ok) throw new Error(await response.text());
     return response.json();
   }
@@ -969,6 +1069,28 @@ class ApiService {
       console.warn('Map name fetch failed', e);
     }
     return mapCode;
+  }
+
+  async getServerPowerCapabilities(): Promise<{ supported: boolean }> {
+    const response = await this.get('/server/power/capabilities');
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async changeServerPower(action: 'start' | 'stop') {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 55_000);
+    try {
+      const url = action === 'start' ? '/server/start' : '/server/stop';
+      const response = await this.post(url, null, controller.signal);
+      if (!response.ok) throw new Error(await this.readErrorMessage(response));
+      return response.text();
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('请求等待超时，请核实服务器状态');
+      throw error;
+    } finally {
+      window.clearTimeout(timeout);
+    }
   }
 
   async restartServer() {
@@ -1165,6 +1287,71 @@ class ApiService {
     });
     if (!response.ok) throw new Error(await response.text());
     return response.json();
+  }
+
+  async execPluginConfig(pluginName: string, configName: string): Promise<{ output: string }> {
+    const response = await this.postJson('/plugins/config/exec', {
+      plugin_name: pluginName,
+      config_name: configName,
+    });
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  private async pluginConfigBackupRequest<T>(action: string, payload: object): Promise<T> {
+    const response = await this.postJson(`/plugins/config-backups/${action}`, payload);
+    if (!response.ok) {
+      throw new ApiRequestError(response.status, '', await this.readErrorMessage(response));
+    }
+    return response.json();
+  }
+
+  getPluginConfigBackupCandidates(pluginName: string) {
+    return this.pluginConfigBackupRequest<PluginConfigBackupCandidate[]>('candidates', {
+      plugin_name: pluginName,
+    });
+  }
+
+  listPluginConfigBackups() {
+    return this.pluginConfigBackupRequest<PluginConfigBackupSummary[]>('list', {});
+  }
+
+  createPluginConfigBackup(request: {
+    plugin_name: string;
+    note?: string;
+    items: Pick<PluginConfigBackupItem, 'file_name' | 'name'>[];
+  }) {
+    return this.pluginConfigBackupRequest<PluginConfigBackupSummary>('create', request);
+  }
+
+  getPluginConfigBackup(id: string) {
+    return this.pluginConfigBackupRequest<PluginConfigBackupDetail>('detail', { id });
+  }
+
+  listPluginConfigBackupTargets(id: string) {
+    return this.pluginConfigBackupRequest<PluginConfigBackupTargetRef[]>('targets', { id });
+  }
+
+  previewPluginConfigBackup(id: string, { plugin_name, deployment_id }: PluginConfigBackupTargetRef) {
+    return this.pluginConfigBackupRequest<PluginConfigBackupPreview>('preview', {
+      id,
+      target: { plugin_name, deployment_id },
+    });
+  }
+
+  applyPluginConfigBackup(id: string, { plugin_name, deployment_id }: PluginConfigBackupTargetRef, previewToken: string) {
+    return this.pluginConfigBackupRequest<{ applied: number }>('apply', {
+      id,
+      target: { plugin_name, deployment_id },
+      preview_token: previewToken,
+    });
+  }
+
+  async deletePluginConfigBackup(id: string) {
+    const response = await this.postJson('/plugins/config-backups/delete', { id });
+    if (!response.ok) {
+      throw new ApiRequestError(response.status, '', await this.readErrorMessage(response));
+    }
   }
 
   async listPluginTextConfigs(name: string): Promise<TextConfigFile[]> {
@@ -1385,12 +1572,28 @@ class ApiService {
     return (await response.json()).items;
   }
 
-  async getMapSummaries(mapNames: string[]): Promise<Record<string, MapSummaryItem>> {
+  async mapLibrary(signal: AbortSignal): Promise<LibraryRow[]> {
+    const response = await this.get('/maps/library', undefined, signal);
+    if (!response.ok) throw new Error(await response.text());
+    return (await response.json()).maps;
+  }
+
+  async refreshMapWorkshop(row: LibraryRow) {
+    const response = await this.postJson('/maps/library/refresh', {
+      name: row.name, workshop_id: row.workshop_id,
+    });
+    if (!response.ok) throw new Error(await response.text());
+  }
+
+  async getMapSummaries(mapNames: string[], signal?: AbortSignal): Promise<Record<string, MapSummaryItem>> {
     if (mapNames.length === 0) return {};
 
-    const response = await this.postJson('/maps/summary', { maps: mapNames });
+    const response = await this.postJson('/maps/summary', { maps: mapNames }, undefined, signal);
     if (!response.ok) throw new Error(await response.text());
     const data: MapSummaryResponse = await response.json();
+    if (data.play_progress_available === false) {
+      for (const item of Object.values(data.items || {})) item.play_progress_available = false;
+    }
     return data.items || {};
   }
 
@@ -1466,6 +1669,16 @@ class ApiService {
     return this.mapQueueAction('replace', { maps }, revision);
   }
 
+  async previewMapQueue(scope: 'all' | 'unfinished', order: 'name' | 'random', revision: number): Promise<MapQueuePreview> {
+    const response = await this.postJson('/maps/queue/generate/preview', { scope, order, revision });
+    if (!response.ok) throw new Error(await response.text());
+    return response.json();
+  }
+
+  async applyGeneratedMapQueue(token: number, mode: 'append' | 'replace', revision: number): Promise<MapQueueActionResponse> {
+    return this.mapQueueAction('generate/apply', { token, mode }, revision);
+  }
+
   async removeMapQueueItems(map: string, revision?: number): Promise<MapQueueActionResponse> {
     return this.mapQueueAction('remove', { map }, revision);
   }
@@ -1493,8 +1706,8 @@ class ApiService {
     return response.json();
   }
 
-  async getRconMapList(): Promise<MapMissionCampaign[]> {
-    const response = await this.post('/rcon/maplist');
+  async getRconMapList(signal?: AbortSignal): Promise<MapMissionCampaign[]> {
+    const response = await this.post('/rcon/maplist', undefined, signal);
     if (!response.ok) throw new Error(await response.text());
     return response.json();
   }
@@ -1938,10 +2151,26 @@ class ApiService {
     return response.text();
   }
 
-  async getUserPlaytime(steamid: string) {
-    const response = await this.post('/getUserPlaytime', { steamid });
-    if (!response.ok) throw new Error(await response.text());
-    return response.json();
+  async getSteamPlayer(steamId64: string, signal: AbortSignal): Promise<SteamPlayerLookup> {
+    const url = new URL('/v1/steam/player', 'https://l4d2-workshop-api.laoyutang.cn');
+    url.searchParams.set('steamid64', steamId64);
+
+    // Steam profiles are public. Keep the panel session out of this request.
+    const response = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal });
+    const data: SteamPlayerLookup | null = await response.json().catch(() => null);
+    const player = data?.player?.steamid64 === steamId64 ? data.player : undefined;
+
+    if (response.ok && player && (data?.status === 'ok' || data?.status === 'game_stats_unavailable')) {
+      return data;
+    }
+    if (response.status === 403 && data?.status === 'profile_private') return { status: 'profile_private' };
+    if (response.status === 404 && data?.status === 'player_not_found') return { status: 'player_not_found' };
+    if (response.status === 429) return { status: 'upstream_rate_limited' };
+    if (response.status === 503) return { status: 'service_unavailable' };
+    if (response.status === 502 && data?.status === 'upstream_failure') {
+      return { status: 'upstream_failure', player };
+    }
+    throw new Error('Steam 玩家资料查询失败');
   }
 
   async getDownloadTasks(): Promise<DownloadTask[]> {

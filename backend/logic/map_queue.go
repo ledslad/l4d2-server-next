@@ -56,15 +56,16 @@ type MapQueueActionResponse struct {
 type MapQueueActionKind string
 
 const (
-	MapQueueActionAddFront MapQueueActionKind = "add_front"
-	MapQueueActionAddBack  MapQueueActionKind = "add_back"
-	MapQueueActionRemove   MapQueueActionKind = "remove"
-	MapQueueActionRun      MapQueueActionKind = "run"
-	MapQueueActionRunAfter MapQueueActionKind = "run_after"
-	MapQueueActionPause    MapQueueActionKind = "pause"
-	MapQueueActionSkip     MapQueueActionKind = "skip"
-	MapQueueActionClear    MapQueueActionKind = "clear"
-	MapQueueActionReplace  MapQueueActionKind = "replace"
+	MapQueueActionAddFront  MapQueueActionKind = "add_front"
+	MapQueueActionAddBack   MapQueueActionKind = "add_back"
+	MapQueueActionRemove    MapQueueActionKind = "remove"
+	MapQueueActionRun       MapQueueActionKind = "run"
+	MapQueueActionRunAfter  MapQueueActionKind = "run_after"
+	MapQueueActionPause     MapQueueActionKind = "pause"
+	MapQueueActionSkip      MapQueueActionKind = "skip"
+	MapQueueActionClear     MapQueueActionKind = "clear"
+	MapQueueActionReplace   MapQueueActionKind = "replace"
+	MapQueueActionGenerated MapQueueActionKind = "applygenerated"
 )
 
 type MapQueueErrorKind string
@@ -227,6 +228,16 @@ func ValidateMapQueueMapToken(mapName string) error {
 
 func buildMapQueueCommand(kind MapQueueActionKind, mapName string) (string, error) {
 	switch kind {
+	case MapQueueActionGenerated:
+		fields := strings.Fields(mapName)
+		if len(fields) != 2 {
+			return "", mapQueueInvalidError("生成预览参数无效")
+		}
+		token, err := strconv.Atoi(fields[0])
+		if err != nil || token <= 0 || (fields[1] != "append" && fields[1] != "replace") {
+			return "", mapQueueInvalidError("生成预览参数无效")
+		}
+		return "sm_mq applygenerated " + strconv.Itoa(token) + " " + fields[1], nil
 	case MapQueueActionReplace:
 		if len(mapName) > 420 {
 			return "", mapQueueInvalidError("一次保存的战役代码过长")
@@ -552,7 +563,7 @@ func parseMapQueueActionReply(raw string) (string, string, bool) {
 
 func isMapQueueActionSuccess(kind MapQueueActionKind, mapName, message string) bool {
 	switch kind {
-	case MapQueueActionReplace:
+	case MapQueueActionReplace, MapQueueActionGenerated:
 		return message == "待播放列表已保存。"
 	case MapQueueActionAddFront:
 		return message == "已添加 1 个地图到队首。"
@@ -601,4 +612,64 @@ func mapQueueProtocolError(message string) error {
 
 func mapQueueRejectedError(message string) error {
 	return &MapQueueError{Kind: MapQueueErrorRejected, Message: message}
+}
+
+type MapQueuePreview struct {
+	Token    int            `json:"token"`
+	Revision int            `json:"revision"`
+	Items    []MapQueueItem `json:"items"`
+}
+
+func PreviewMapQueue(scope, order string, revision int) (MapQueuePreview, error) {
+	if revision < 0 || (scope != "all" && scope != "unfinished") || (order != "name" && order != "random") {
+		return MapQueuePreview{}, mapQueueInvalidError("生成范围、顺序或队列版本无效")
+	}
+	conn, err := dialMapQueueRCON()
+	if err != nil {
+		return MapQueuePreview{}, mapQueueRCONError("RCON连接失败", err)
+	}
+	defer conn.Close()
+	raw, err := conn.Execute(fmt.Sprintf("sm_clist_queue preview %s %s %d", scope, order, revision))
+	if err != nil {
+		return MapQueuePreview{}, mapQueueRCONError("读取生成预览失败", err)
+	}
+	return parseMapQueuePreview(raw, revision)
+}
+
+func parseMapQueuePreview(raw string, revision int) (MapQueuePreview, error) {
+	var preview MapQueuePreview
+	var list []string
+	header := regexp.MustCompile(`^CLIST_PREVIEW ([1-9][0-9]*) ([0-9]+)$`)
+	found := false
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if fields := header.FindStringSubmatch(line); fields != nil {
+			if found {
+				return preview, mapQueueProtocolError("生成预览头重复")
+			}
+			token, e1 := strconv.Atoi(fields[1])
+			rev, e2 := strconv.Atoi(fields[2])
+			if e1 != nil || e2 != nil || rev != revision {
+				return preview, mapQueueProtocolError("生成预览版本无效")
+			}
+			preview.Token, preview.Revision, found = token, rev, true
+		} else if strings.HasPrefix(line, "MQ_LIST ") {
+			list = append(list, line)
+		}
+	}
+	if !found {
+		if _, message, ok := parseMapQueueActionReply(raw); ok {
+			return preview, mapQueueRejectedError(message)
+		}
+		return preview, mapQueueProtocolError("生成队列需要新版三方战役轮换插件，请更新插件")
+	}
+	parsed, err := parseMapQueueList(strings.Join(list, "\n"))
+	if err != nil {
+		return preview, err
+	}
+	if parsed.ActiveCount != 0 {
+		return preview, mapQueueProtocolError("生成预览不能包含执行中的战役")
+	}
+	preview.Items = parsed.Items
+	return preview, nil
 }

@@ -1,25 +1,21 @@
 import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue';
 import { officialMaps } from '../data/officialMaps';
-import { api, type MapMissionCampaign, type MapSummaryItem } from '../services/api';
+import { api, type MapMissionCampaign } from '../services/api';
 
 export function useCurrentMapProgress(
   active: Readonly<Ref<boolean>>,
-  onSummary: (filename: string, item: MapSummaryItem) => void
+  refreshSummaries: () => Promise<void>
 ) {
   const mapCode = ref('');
   const campaign = ref<MapMissionCampaign>();
-  const progress = ref<MapSummaryItem['play_progress']>();
   const players = ref('');
   const unavailable = ref(false);
   let timer: number | undefined;
   let generation = 0;
+  let controller: AbortController | undefined;
 
   const chapterIndex = computed(() =>
     campaign.value?.Chapters.findIndex((chapter) => chapter.Code.toLowerCase() === mapCode.value) ?? -1
-  );
-  const currentProgress = computed(() =>
-    progress.value?.find((entry) => entry.first_map === campaign.value?.Chapters[0]?.Code.toLowerCase()
-      && (entry.status === 'playing' || (entry.status === 'completed' && entry.current_chapter.toLowerCase() === mapCode.value)))
   );
   const isPlaying = computed(() =>
     !unavailable.value && Number.parseInt(players.value, 10) > 0
@@ -30,26 +26,24 @@ export function useCurrentMapProgress(
     if (!active.value || !isPlaying.value || !current?.VpkName || chapterIndex.value < 0) return null;
     return {
       filename: current.VpkName,
+      firstMap: current.Chapters[0]?.Code.toLowerCase(),
       index: chapterIndex.value + 1,
       total: current.Chapters.length,
-      completed: currentProgress.value?.completed_chapters ?? 0,
     };
   });
 
   const matchesMap = (entry: { Chapters: MapMissionCampaign['Chapters'] }, code: string) =>
     entry.Chapters.some((chapter) => chapter.Code.toLowerCase() === code);
 
-  const refresh = async (request: number) => {
-    if (!active.value || document.hidden || request !== generation) return;
+  const refreshStatus = async (request: number, signal: AbortSignal) => {
     try {
-      const status = await api.getStatus();
+      const status = await api.getStatus(signal);
       if (request !== generation) return;
       const code = String(status.Map ?? '').trim().split(/\s+/, 1)[0]?.toLowerCase();
       if (!code) throw new Error('Server did not return a map');
       if (code !== mapCode.value) {
         mapCode.value = code;
         campaign.value = undefined;
-        progress.value = undefined;
       }
       players.value = String(status.Players ?? '');
       unavailable.value = false;
@@ -59,33 +53,36 @@ export function useCurrentMapProgress(
         if (official) {
           campaign.value = { ...official, VpkName: '' };
         } else {
-          const campaigns = await api.getRconMapList();
+          const campaigns = await api.getRconMapList(signal);
           if (request !== generation) return;
           campaign.value = campaigns?.find((entry) => matchesMap(entry, code));
         }
       }
+    } catch (error) {
+      if (request === generation) {
+        unavailable.value = true;
+        console.warn('Failed to refresh current map status', error);
+      }
+    }
+  };
 
-      const filename = campaign.value?.VpkName;
-      if (filename) {
-        const summaries = await api.getMapSummaries([filename]);
-        if (request !== generation) return;
-        const item = summaries[filename];
-        if (item) {
-          progress.value = item.play_progress;
-          onSummary(filename, item);
-        }
-      }
-    } catch {
-      if (request === generation) unavailable.value = true;
-    } finally {
-      if (request === generation && active.value && !document.hidden) {
-        timer = window.setTimeout(() => void refresh(request), 15000);
-      }
+  const refresh = async (request: number) => {
+    if (!active.value || document.hidden || request !== generation) return;
+    const started = performance.now();
+    controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+    // 游玩摘要独立于 RCON 刷新，包括刚离开的地图；换图期间 RCON 失败也不能让记录停在旧关卡。
+    const results = await Promise.allSettled([refreshStatus(request, signal), refreshSummaries()]);
+    if (request !== generation) return;
+    if (results[1]?.status === 'rejected') console.warn('Failed to refresh map play summaries', results[1].reason);
+    if (active.value && !document.hidden) {
+      timer = window.setTimeout(() => void refresh(request), Math.max(0, 15000 - (performance.now() - started)));
     }
   };
 
   const restart = () => {
     window.clearTimeout(timer);
+    controller?.abort();
     generation++;
     if (active.value && !document.hidden) void refresh(generation);
   };
@@ -94,6 +91,7 @@ export function useCurrentMapProgress(
   watch(active, restart, { immediate: true });
   onBeforeUnmount(() => {
     generation++;
+    controller?.abort();
     window.clearTimeout(timer);
     document.removeEventListener('visibilitychange', restart);
   });

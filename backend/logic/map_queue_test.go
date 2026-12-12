@@ -443,3 +443,30 @@ func TestParseMapQueueStatusIsStrict(t *testing.T) {
 		assertMapQueueErrorKind(t, err, MapQueueErrorProtocol)
 	}
 }
+
+func TestGeneratedQueuePreviewProtocol(t *testing.T) {
+	items := []MapQueueItem{{Index: 0, Map: "custom1", Mission: "custom", MissionName: "测试战役"}}
+	list := queueMachineList(t, MapQueueStateStopped, items)
+	raw := "CLIST_PREVIEW 123 9\n" + list
+	preview, err := parseMapQueuePreview(raw, 9)
+	if err != nil || preview.Token != 123 || preview.Revision != 9 || len(preview.Items) != 1 {
+		t.Fatalf("%+v, %v", preview, err)
+	}
+	for _, bad := range []string{"CLIST_PREVIEW 123 8\n" + list, raw + "\nCLIST_PREVIEW 999 9", "CLIST_PREVIEW 1 9\n", "[MapQueue] 队列已变化，请刷新后重试。", "Unknown command"} {
+		if _, err := parseMapQueuePreview(bad, 9); err == nil {
+			t.Fatalf("accepted corrupt/stale preview: %s", bad)
+		}
+	}
+	for _, bad := range []string{"0 append", "3 invalid", "1 append;quit", "1 append extra", "-3 replace"} {
+		if _, err := buildMapQueueCommand(MapQueueActionGenerated, bad); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	command, err := buildMapQueueCommand(MapQueueActionGenerated, "123 append")
+	if err != nil || command != "sm_mq applygenerated 123 append" {
+		t.Fatalf("%q %v", command, err)
+	}
+	if !isMapQueueActionSuccess(MapQueueActionGenerated, "", "待播放列表已保存。") {
+		t.Fatal("generation reply rejected")
+	}
+}

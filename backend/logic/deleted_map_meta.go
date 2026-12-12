@@ -14,6 +14,7 @@ import (
 // DeletedMapRemoval contains the map information that is still available
 // before the VPK and its sidecar metadata are removed.
 type DeletedMapRemoval struct {
+	Library             *DeletedMapLibrary `json:"library,omitempty"`
 	Filename            string
 	ID                  string
 	Size                string
@@ -144,9 +145,6 @@ func (removal DeletedMapRemoval) persistDeletedMapRemoval(status, managerRespons
 		"status":                status,
 		"manager_response":      managerResponse,
 	}
-	if operationID != "" {
-		record["manager_operation_id"] = operationID
-	}
 	if removal.WorkshopID != "" {
 		record["workshop_id"] = removal.WorkshopID
 	}
@@ -176,6 +174,18 @@ func (removal DeletedMapRemoval) persistDeletedMapRemoval(status, managerRespons
 		record = existing
 	} else {
 		targetPath = filepath.Join(metaDir, removal.Filename+".deleted-"+stamp+".json")
+		// A reinstall and second removal can fall in the same clock second.
+		if _, err := os.Lstat(targetPath); err == nil {
+			targetPath = strings.TrimSuffix(targetPath, ".json") + fmt.Sprintf("-%d.json", time.Now().UnixNano())
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if removal.Library != nil {
+		record["library"] = removal.Library
+	}
+	if operationID != "" {
+		record["manager_operation_id"] = operationID
 	}
 
 	data, err := json.MarshalIndent(record, "", "  ")

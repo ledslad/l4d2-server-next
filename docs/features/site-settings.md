@@ -3,7 +3,7 @@
 系统管理的管理员设置提供独立的“站点信息与更新来源”。
 
 - **ICP备案号**：默认空，空值隐藏登录页和管理页备案页脚；保存后写入 `data/site_config.json`，不要把运行文件提交源码仓库。
-- **GitHub 更新仓库**：格式为 `用户名/仓库名`，默认 `ledslad/l4d2-server-next`。“检查本分支更新”只查询这个仓库的最新正式 Release，失败时提示错误，不回退到原作者的版本。
+- **GitHub 更新仓库**：格式为 `用户名/仓库名`，默认 `ledslad/l4d2-server-next`。面板自动提示和“检查本分支更新”都使用这个仓库，留空可关闭检查。自动提示识别 `vX.Y.Z-community.YYYYMMDD` 格式的正式版，跳过草稿和预发布版。
 - 环境变量 `L4D2_MANAGER_ICP_NUMBER`、`L4D2_MANAGER_UPDATE_REPOSITORY` 可覆盖上述值。设置页面保存后显示实际生效值；需要修改环境覆盖时，应更新部署环境后重启管理器。
 - 备案链接固定指向工信部网站，备案文字以纯文本显示；不接受任意 HTML。更新仓库只接受 GitHub 的 `owner/repo` 标识，不接受任意 URL。
 

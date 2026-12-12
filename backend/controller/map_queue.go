@@ -158,3 +158,34 @@ func respondMapQueueError(c *gin.Context, err error) {
 	}
 	FailWithError(c, status, "%v", err)
 }
+
+func PreviewMapQueue(c *gin.Context) {
+	var request struct {
+		Scope    string `json:"scope"`
+		Order    string `json:"order"`
+		Revision *int   `json:"revision"`
+	}
+	if c.ShouldBindJSON(&request) != nil || request.Revision == nil {
+		FailWithError(c, http.StatusBadRequest, "缺少生成参数或队列版本")
+		return
+	}
+	preview, err := logic.PreviewMapQueue(request.Scope, request.Order, *request.Revision)
+	if err != nil {
+		respondMapQueueError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, preview)
+}
+
+func ApplyGeneratedMapQueue(c *gin.Context) {
+	var request struct {
+		Token int    `json:"token"`
+		Mode  string `json:"mode"`
+	}
+	if c.GetHeader("X-Map-Queue-Revision") == "" || c.ShouldBindJSON(&request) != nil {
+		FailWithError(c, http.StatusBadRequest, "缺少生成预览或队列版本")
+		return
+	}
+	defer LogOp(c, "生成地图待办队列: "+request.Mode)()
+	performMapQueueAction(c, logic.MapQueueActionGenerated, fmt.Sprintf("%d %s", request.Token, request.Mode))
+}

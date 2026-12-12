@@ -100,7 +100,8 @@ func TestGetMapPackageRelationsIncludesVPKWithoutMissionFiles(t *testing.T) {
 }
 
 func TestGetMapPackageRelationsUsesDawnsDeceptionWorkshopDirection(t *testing.T) {
-	addons := setupMapSummaryTestPaths(t)
+	setupLifecycleTest(t)
+	addons := consts.AddonsBasePath
 	resetMapSummaryCacheForTest()
 	t.Cleanup(resetMapSummaryCacheForTest)
 	const part1 = "3478461158"
@@ -137,5 +138,10 @@ func TestGetMapPackageRelationsUsesDawnsDeceptionWorkshopDirection(t *testing.T)
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v, %v, want %#v", got, err, want)
+	}
+	groups, err := ReadCampaignGroups(context.Background())
+	g := groups[part2+".vpk"]
+	if err != nil || g.Verified || len(g.Parts) != 1 || g.Parts[0].Name != part1+".vpk" || g.Parts[0].Source != "reverse_reference" || g.Parts[0].Keep == "" {
+		t.Fatalf("reverse reference: %+v, %v", g, err)
 	}
 }

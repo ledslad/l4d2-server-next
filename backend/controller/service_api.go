@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -132,6 +133,10 @@ func serviceListTasks(limit int) ([]serviceTaskPayload, error) {
 }
 
 func serviceInstalledNames() ([]string, error) {
+	return readServiceMapNames(true)
+}
+
+func readServiceMapNames(foldCase bool) ([]string, error) {
 	raw, err := os.ReadFile(consts.MapListFilePath)
 	if err != nil {
 		return nil, err
@@ -143,7 +148,10 @@ func serviceInstalledNames() ([]string, error) {
 		if err != nil {
 			continue
 		}
-		key := strings.ToLower(name)
+		key := name
+		if foldCase {
+			key = strings.ToLower(name)
+		}
 		if _, ok := seen[key]; ok {
 			continue
 		}
@@ -187,9 +195,14 @@ func serviceMapInfo(filename string) map[string]any {
 	if title == "" {
 		title = mapID
 	}
+	var workshopTitle string
+	if summary.Workshop != nil {
+		workshopTitle = strings.TrimSpace(summary.Workshop.Title)
+	}
 	return map[string]any{
 		"id": mapID, "workshop_id": firstString(ids), "workshop_ids": ids,
-		"title": title, "campaigns": summary.Campaigns, "chapter_count": summary.ChapterCount,
+		"workshop_title": workshopTitle,
+		"title":          title, "campaigns": summary.Campaigns, "chapter_count": summary.ChapterCount,
 		"size": formatFileSize(size), "size_bytes": size, "error": summary.Error,
 		"_manager_filename": filename,
 	}
@@ -248,6 +261,10 @@ type serviceDeletedFile struct {
 }
 
 func serviceDeletedRecords(query string, limit int) ([]map[string]any, error) {
+	return readServiceDeletedRecords(query, limit, false)
+}
+
+func readServiceDeletedRecords(query string, limit int, includeLibrary bool) ([]map[string]any, error) {
 	dir := filepath.Join(consts.AddonsBasePath, "deleted-vpk-meta")
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
@@ -310,6 +327,9 @@ func serviceDeletedRecords(query string, limit int) ([]map[string]any, error) {
 		if public["status"] == nil {
 			public["status"] = "removed"
 		}
+		if includeLibrary && record["library"] != nil {
+			public["library"] = record["library"]
+		}
 		for _, key := range []string{"error", "remove_error", "verification_error", "matched_by"} {
 			if value, ok := record[key]; ok && value != "" && value != nil {
 				public[key] = value
@@ -343,13 +363,18 @@ func serviceDeletedManifestItem(record map[string]any) map[string]any {
 // anonymous manifest endpoints. Keep internal manager filenames out of the
 // snapshot so the same content hash is reproducible across pagination calls.
 func servicePublicMapItem(info map[string]any) map[string]any {
+	// Match the manager's per-file title without changing the bot's campaign title.
+	title, _ := info["workshop_title"].(string)
+	if title == "" {
+		title, _ = info["title"].(string)
+	}
 	ids := []string{}
 	if raw, ok := info["workshop_ids"].([]string); ok {
 		ids = append(ids, raw...)
 	}
 	return map[string]any{
 		"id":           info["id"],
-		"title":        info["title"],
+		"title":        title,
 		"workshop_id":  info["workshop_id"],
 		"workshop_ids": ids,
 		"size_bytes":   info["size_bytes"],
@@ -368,21 +393,27 @@ func servicePublicSnapshot(policy logic.MapSyncPolicy, protection logic.MapSyncP
 		return nil, err
 	}
 	publicDeleted := []map[string]any{}
+	var deletedInputs []map[string]any
 	if !policy.Enabled {
-		deleted, err := serviceDeletedRecords("", 10001)
+		deleted, err := readServiceDeletedRecords("", 10001, true)
 		if err != nil {
 			return nil, err
 		}
 		if len(deleted) > 10000 {
 			return nil, errors.New("deletion history exceeds supported snapshot size")
 		}
+		deletedInputs = deleted
 		for _, item := range deleted {
 			publicDeleted = append(publicDeleted, serviceDeletedManifestItem(item))
 		}
 	}
 	publicMaps := make([]map[string]any, 0, len(maps))
 	for _, item := range maps {
-		publicMaps = append(publicMaps, servicePublicMapItem(item))
+		row := servicePublicMapItem(item)
+		// Keep the historical campaign title (including numeric resource titles)
+		// in the signed legacy manifest. Per-file names belong to library v1.
+		row["title"] = item["title"]
+		publicMaps = append(publicMaps, row)
 	}
 	content := map[string]any{"maps": publicMaps, "deleted": publicDeleted, "allowlist_enabled": policy.Enabled}
 	if len(protection.Rules) > 0 {
@@ -392,23 +423,107 @@ func servicePublicSnapshot(policy logic.MapSyncPolicy, protection logic.MapSyncP
 		content["allowlist_revision"] = policy.Revision
 	}
 	return map[string]any{
-		"snapshot_id":       serviceSnapshotID(content),
-		"generated_at":      serviceNow(),
-		"complete":          true,
-		"maps":              publicMaps,
-		"deleted":           publicDeleted,
-		"allowlist_enabled": policy.Enabled,
-		"protection_rules":  protection.Rules,
+		"snapshot_id":            serviceSnapshotID(content),
+		"generated_at":           serviceNow(),
+		"complete":               true,
+		"maps":                   publicMaps,
+		"library_inputs":         maps,
+		"deleted":                publicDeleted,
+		"deleted_library_inputs": deletedInputs,
+		"allowlist_enabled":      policy.Enabled,
+		"protection_rules":       protection.Rules,
 	}, nil
 }
 
 func ServiceHealth(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) }
 
+// Only grouped, read-only searches can expand a part into its campaigns.
+// Keep the matched rows too: a part can contain a separate playable campaign.
+func serviceGroupedMatches(items []map[string]any, groups map[string]logic.CampaignGroup, query string) []map[string]any {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return items
+	}
+	matches := make(map[string]bool)
+	for _, item := range items {
+		if serviceMapMatches(item, query) || item["id"] == query {
+			matches[fmt.Sprint(item["_manager_filename"])] = true
+		}
+	}
+	result := make([]map[string]any, 0, len(matches))
+	for _, item := range items {
+		name := fmt.Sprint(item["_manager_filename"])
+		if matches[name] {
+			result = append(result, item)
+			continue
+		}
+		for _, part := range groups[name].Parts {
+			if matches[part.Name] {
+				result = append(result, item)
+				break
+			}
+		}
+	}
+	return result
+}
+
 func ServiceListMaps(c *gin.Context) {
-	items, err := servicePublicMaps(c.Query("q"))
+	grouped := c.Query("groups") == "1"
+	query := c.Query("q")
+	if grouped {
+		query = ""
+	}
+	items, err := servicePublicMaps(query)
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"detail": err.Error()})
 		return
+	}
+	if grouped {
+		groups, groupErr := logic.ReadCampaignGroups(c.Request.Context())
+		items = serviceGroupedMatches(items, groups, c.Query("q"))
+		queue, queueErr := getMapQueueSnapshot()
+		queued := map[string]bool{}
+		if queueErr == nil && queue.Enabled {
+			for _, entry := range queue.Pending {
+				queued[strings.ToLower(entry.Map)] = true
+			}
+			if queue.Active != nil {
+				queued[strings.ToLower(queue.Active.Map)] = true
+			}
+		}
+		for _, item := range items {
+			name := fmt.Sprint(item["_manager_filename"])
+			item["group_available"] = groupErr == nil
+			if g, ok := groups[name]; ok {
+				ids, _ := item["workshop_ids"].([]string)
+				if blocked, e := logic.ServiceDeleteWhitelistContains(ids); e != nil || blocked != "" {
+					g.Keep = "删除保护或保护状态未知"
+				}
+				if g.Keep == "" && (queueErr != nil || (queue.Enabled && !queue.Supported)) {
+					g.Keep = "队列状态未知"
+				}
+				if g.Keep == "" && len(queued) != 0 {
+					for _, campaign := range logic.GetMapSummaries([]string{name})[name].CampaignKeys {
+						for _, chapter := range campaign.Chapters {
+							if queued[chapter] {
+								g.Keep = "正在队列中"
+							}
+						}
+					}
+				}
+				for i, p := range g.Parts {
+					if p.Keep != "" {
+						continue
+					}
+					info := serviceMapInfo(p.Name)
+					ids, _ := info["workshop_ids"].([]string)
+					if blocked, e := logic.ServiceDeleteWhitelistContains(ids); e != nil || blocked != "" {
+						g.Parts[i].Keep = "删除保护或保护状态未知"
+					}
+				}
+				item["group"] = g
+			}
+		}
 	}
 	addServiceMapProgress(items)
 	for _, item := range items {
@@ -508,6 +623,13 @@ func ServicePublicMaps(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if c.Query("library") == "v1" {
+		items := snapshot["maps"].([]map[string]any)
+		library := mapLibraryRows(snapshot["library_inputs"].([]map[string]any), false)
+		for i, item := range items {
+			item["library"] = library[i].Library
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"snapshot_id": snapshot["snapshot_id"], "generated_at": snapshot["generated_at"], "complete": true,
 		"maps": snapshot["maps"], "allowlist_enabled": snapshot["allowlist_enabled"], "protection_rules": snapshot["protection_rules"],
@@ -536,6 +658,16 @@ func ServicePublicDeletedMaps(c *gin.Context) {
 		end = len(deleted)
 	}
 	items := deleted[offset:end]
+	if c.Query("library") == "v1" && len(deleted) > 0 {
+		inputs := snapshot["deleted_library_inputs"].([]map[string]any)
+		addHistoricalLibrary(inputs)
+		// Join by row, not map ID: the same file may have been reinstalled.
+		for i, row := range inputs[offset:end] {
+			if lib := storedDeletedLibrary(row["library"]); lib != nil {
+				items[i]["library"] = lib
+			}
+		}
+	}
 	next := any(nil)
 	if end < len(deleted) {
 		next = end
@@ -712,6 +844,47 @@ func ServiceCreateDownload(c *gin.Context) {
 	c.JSON(http.StatusOK, serviceTaskOutput(row))
 }
 
+type serviceDeleteTarget struct {
+	filename   string
+	id         string
+	workshopID string
+	metaErr    error
+}
+
+func (target serviceDeleteTarget) matches(query string) bool {
+	if query == "" {
+		return false
+	}
+	if strings.EqualFold(filepath.Ext(query), ".vpk") {
+		return strings.EqualFold(query, target.filename)
+	}
+	if allServiceDigits(query) {
+		return query == target.workshopID
+	}
+	return strings.EqualFold(query, target.id)
+}
+
+func serviceDeleteTargets() ([]serviceDeleteTarget, error) {
+	// Keep distinct Linux filenames so case-insensitive collisions are rejected.
+	names, err := readServiceMapNames(false)
+	if err != nil {
+		return nil, err
+	}
+	targets := make([]serviceDeleteTarget, 0, len(names))
+	for _, name := range names {
+		target := serviceDeleteTarget{filename: name, id: strings.TrimSuffix(name, filepath.Ext(name))}
+		// The registry can associate a resource with its parent. Only the
+		// file's own metadata establishes a primary Workshop identifier.
+		meta, err := logic.LoadMapWorkshopMeta(name)
+		target.metaErr = err
+		if meta != nil {
+			target.workshopID = meta.WorkshopID
+		}
+		targets = append(targets, target)
+	}
+	return targets, nil
+}
+
 func ServiceDeleteMaps(c *gin.Context) {
 	var payload struct {
 		Queries []string `json:"queries"`
@@ -721,32 +894,68 @@ func ServiceDeleteMaps(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"detail": "queries must contain 1-50 entries"})
 		return
 	}
+	for i, query := range payload.Queries {
+		payload.Queries[i] = strings.TrimSpace(query)
+		if payload.Queries[i] == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"detail": "删除条件不能为空"})
+			return
+		}
+	}
 	refresh := true
 	if payload.Refresh != nil {
 		refresh = *payload.Refresh
 	}
-	items, err := servicePublicMaps("")
+	items, err := serviceDeleteTargets()
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"detail": err.Error()})
 		return
 	}
 	deleted := make([]map[string]any, 0, len(payload.Queries))
+	type approvedRemoval struct {
+		row map[string]any
+		id  string
+		ids []string
+	}
+	approved := make(map[string]approvedRemoval)
+	var names []string
 	for _, query := range payload.Queries {
-		query = strings.TrimSpace(query)
-		matches := make([]map[string]any, 0)
+		matches := make([]serviceDeleteTarget, 0, 1)
+		numeric := allServiceDigits(query)
+		unknownIdentity := false
+		conflictingID := false
 		for _, info := range items {
-			if serviceMapMatches(info, query) {
+			// A damaged sidecar can hide a second Workshop match, but cannot
+			// make an unrelated exact filename ambiguous.
+			if numeric && info.metaErr != nil {
+				unknownIdentity = true
+			}
+			if numeric && info.id == query && info.workshopID != query {
+				conflictingID = true
+			}
+			if info.matches(query) {
 				matches = append(matches, info)
 			}
 		}
-		if len(matches) != 1 {
-			deleted = append(deleted, map[string]any{"query": query, "removed": false, "error": fmt.Sprintf("not found or ambiguous: %s", query)})
+		if unknownIdentity || len(matches) == 1 && matches[0].metaErr != nil {
+			deleted = append(deleted, map[string]any{"query": query, "removed": false, "error": "无法核对工坊身份，请检查地图元数据或使用完整文件名"})
+			continue
+		}
+		if len(matches) == 0 {
+			deleted = append(deleted, map[string]any{"query": query, "removed": false, "error": "not found: " + query})
+			continue
+		}
+		if len(matches) > 1 || conflictingID {
+			deleted = append(deleted, map[string]any{"query": query, "removed": false, "error": "ambiguous query: " + query})
 			continue
 		}
 		info := matches[0]
-		ids := make([]string, 0)
-		if raw, ok := info["workshop_ids"].([]string); ok {
-			ids = append(ids, raw...)
+		ids, err := logic.ServiceWorkshopIDsForMap(info.id, "installed")
+		if err != nil {
+			deleted = append(deleted, map[string]any{"query": query, "removed": false, "error": "无法核对地图关联保护"})
+			continue
+		}
+		if info.workshopID != "" {
+			ids = append([]string{info.workshopID}, slices.DeleteFunc(ids, func(id string) bool { return id == info.workshopID })...)
 		}
 		if blocked, whitelistErr := logic.ServiceDeleteWhitelistContains(ids); whitelistErr != nil {
 			deleted = append(deleted, map[string]any{"query": query, "removed": false, "error": whitelistErr.Error()})
@@ -755,16 +964,36 @@ func ServiceDeleteMaps(c *gin.Context) {
 			deleted = append(deleted, map[string]any{"query": query, "removed": false, "protected": true, "error": "delete blocked by map whitelist"})
 			continue
 		}
-		filename := fmt.Sprint(info["_manager_filename"])
-		if filename == "" || filename == "<nil>" {
-			filename = fmt.Sprint(info["id"]) + ".vpk"
-		}
-		if _, err := removeMapFile(filename); err != nil {
-			deleted = append(deleted, map[string]any{"query": query, "removed": false, "error": err.Error()})
+		row := map[string]any{"query": query, "removed": false}
+		deleted = append(deleted, row)
+		if _, duplicate := approved[info.filename]; duplicate {
+			row["error"] = "删除地图失败: " + logic.ErrMapLifecycleNotFound.Error()
 			continue
 		}
-		_ = logic.MarkServiceMapDeleted(fmt.Sprint(info["id"]))
-		deleted = append(deleted, map[string]any{"query": query, "id": info["id"], "workshop_id": info["workshop_id"], "workshop_ids": ids, "removed": true})
+		names = append(names, info.filename)
+		approved[info.filename] = approvedRemoval{row, info.id, ids}
+	}
+	// One lifecycle batch captures the group before any approved file moves.
+	if len(names) > 0 {
+		result, batchErr := logic.DeleteMaps(names)
+		for _, name := range names {
+			item := approved[name]
+			switch {
+			case slices.Contains(result.Deleted, name):
+				_ = logic.MarkServiceMapDeleted(item.id)
+				item.row["removed"], item.row["id"] = true, item.id
+				item.row["workshop_id"], item.row["workshop_ids"] = firstString(item.ids), item.ids
+			case slices.Contains(result.SkippedLocked, name):
+				item.row["error"] = fmt.Sprintf("%s: %s", name, errMapLocked)
+			case batchErr != nil:
+				item.row["error"] = batchErr.Error()
+			default:
+				item.row["error"] = fmt.Sprintf("地图 %s 未删除", name)
+			}
+		}
+		for _, failure := range result.Failed {
+			approved[failure.Name].row["error"] = "删除地图失败: " + failure.Error
+		}
 	}
 	refreshResult := any(nil)
 	if refresh {

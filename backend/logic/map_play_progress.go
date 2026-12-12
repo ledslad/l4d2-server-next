@@ -27,17 +27,20 @@ type MapPlayRun struct {
 }
 
 type MapPlayProgress struct {
-	FirstMap          string       `json:"first_map"`
-	Title             string       `json:"title"`
-	Status            string       `json:"status"`
-	CurrentChapter    string       `json:"current_chapter"`
-	PlayedChapters    int          `json:"played_chapters"`
-	CompletedChapters int          `json:"completed_chapters"`
-	TotalChapters     int          `json:"total_chapters"`
-	LastPlayedAt      time.Time    `json:"last_played_at"`
-	LastCompletedAt   *time.Time   `json:"last_completed_at"`
-	Reason            string       `json:"reason,omitempty"`
-	Runs              []MapPlayRun `json:"runs,omitempty"`
+	BestChapter           int `json:"best_chapter"`
+	BestCompletedChapters int `json:"best_completed_chapters"`
+	records               []mapPlayRow
+	FirstMap              string       `json:"first_map"`
+	Title                 string       `json:"title"`
+	Status                string       `json:"status"`
+	CurrentChapter        string       `json:"current_chapter"`
+	PlayedChapters        int          `json:"played_chapters"`
+	CompletedChapters     int          `json:"completed_chapters"`
+	TotalChapters         int          `json:"total_chapters"`
+	LastPlayedAt          time.Time    `json:"last_played_at"`
+	LastCompletedAt       *time.Time   `json:"last_completed_at"`
+	Reason                string       `json:"reason,omitempty"`
+	Runs                  []MapPlayRun `json:"runs,omitempty"`
 }
 
 type mapPlayRow struct {
@@ -82,9 +85,7 @@ func LoadMapPlayProgress(firstMaps []string, history bool) (map[string]MapPlayPr
 	}
 	filter := "first_map IN (" + strings.Join(placeholders, ",") + ")"
 	query := "SELECT first_map,title,CASE WHEN run=0 THEN id ELSE run END,chapter,kind,reason,at FROM clist_events WHERE " + filter
-	if !history {
-		query += " AND (CASE WHEN run=0 THEN id ELSE run END=(SELECT CASE WHEN last.run=0 THEN last.id ELSE last.run END FROM clist_events last WHERE last.first_map=clist_events.first_map ORDER BY last.id DESC LIMIT 1) OR id=(SELECT won.id FROM clist_events won WHERE won.first_map=clist_events.first_map AND won.kind='completed' ORDER BY won.id DESC LIMIT 1))"
-	}
+
 	rows, err := database.Query(query+" ORDER BY id", keys...)
 	if err != nil {
 		return nil, err
@@ -109,7 +110,7 @@ func LoadMapPlayProgress(firstMaps []string, history bool) (map[string]MapPlayPr
 
 func summarizeMapPlay(rows []mapPlayRow, history bool) MapPlayProgress {
 	latest := rows[len(rows)-1]
-	progress := MapPlayProgress{FirstMap: latest.FirstMap, Title: latest.Title, Status: "playing", CurrentChapter: latest.Chapter, Reason: latest.Reason, LastPlayedAt: time.Unix(latest.At, 0).UTC()}
+	progress := MapPlayProgress{records: rows, FirstMap: latest.FirstMap, Title: latest.Title, Status: "playing", CurrentChapter: latest.Chapter, Reason: latest.Reason, LastPlayedAt: time.Unix(latest.At, 0).UTC()}
 	entered := map[string]bool{}
 	cleared := map[string]bool{}
 	runs := make(map[int64]int)
@@ -161,19 +162,20 @@ func MapCampaignsProgress(campaigns []MapCampaignKey, values map[string]MapPlayP
 			continue
 		}
 		item.TotalChapters = campaign.ChapterCount
+		if len(item.records) > 0 {
+			applyBestMapProgress(&item, campaign.Chapters)
+		}
 		progress = append(progress, item)
 	}
 	return progress
 }
 
 func PopulateMapProgress(summaries map[string]MapSummary) error {
-	var keys []string
+	var campaigns []MapCampaignKey
 	for _, summary := range summaries {
-		for _, campaign := range summary.CampaignKeys {
-			keys = append(keys, campaign.FirstMap)
-		}
+		campaigns = append(campaigns, summary.CampaignKeys...)
 	}
-	values, err := LoadMapPlayProgress(keys, false)
+	values, err := LoadMapCampaignProgress(campaigns, false)
 	if err != nil {
 		return err
 	}
@@ -182,4 +184,39 @@ func PopulateMapProgress(summaries map[string]MapSummary) error {
 		summaries[name] = summary
 	}
 	return nil
+}
+
+// Compare individual runs; completions from separate attempts never form a win.
+func applyBestMapProgress(progress *MapPlayProgress, chapters []string) {
+	ordinal := make(map[string]int, len(chapters))
+	for i, code := range chapters {
+		ordinal[strings.ToLower(code)] = i + 1
+	}
+	type attempt struct {
+		furthest  int
+		completed map[string]bool
+	}
+	attempts := map[int64]*attempt{}
+	for _, row := range progress.records {
+		a := attempts[row.Run]
+		if a == nil {
+			a = &attempt{completed: map[string]bool{}}
+			attempts[row.Run] = a
+		}
+		if row.Kind == "entered" || row.Kind == "chapter" || row.Kind == "completed" {
+			index := ordinal[strings.ToLower(row.Chapter)]
+			if index > a.furthest {
+				a.furthest = index
+			}
+			if index > 0 && (row.Kind == "chapter" || row.Kind == "completed") {
+				a.completed[strings.ToLower(row.Chapter)] = true
+			}
+		}
+	}
+	for _, a := range attempts {
+		if a.furthest > progress.BestChapter || (a.furthest == progress.BestChapter && len(a.completed) > progress.BestCompletedChapters) {
+			progress.BestChapter = a.furthest
+			progress.BestCompletedChapters = len(a.completed)
+		}
+	}
 }

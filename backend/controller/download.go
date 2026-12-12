@@ -331,7 +331,12 @@ func (dt *downloadTask) download() {
 	case dt.semaphore <- struct{}{}:
 	}
 
-	defer func() { <-dt.semaphore }() // 释放信号量
+	held := true
+	defer func() {
+		if held {
+			<-dt.semaphore
+		}
+	}()
 
 	if err := dt.validateOwner(); err != nil {
 		dt.markFailed("授权码已失效，无法开始下载")
@@ -352,9 +357,17 @@ func (dt *downloadTask) download() {
 	go dt.updateSpeedPeriodically()
 
 	var lastErr error
+	partial := downloadPartial{dir: filepath.Join(consts.AddonsBasePath, "temp", uuid.NewString())}
+	defer os.RemoveAll(partial.dir)
 	for attempt := 0; attempt < downloadMaxAttempts; attempt++ {
 		if attempt > 0 {
-			delay := time.NewTimer((2 * time.Second) << (attempt - 1))
+			<-dt.semaphore
+			held = false
+			wait := max((2*time.Second)<<(attempt-1), partial.retryAfter)
+			dt.mu.Lock()
+			dt.message = fmt.Sprintf("等待 %s 后恢复下载（%d/%d）", wait.Round(time.Second), attempt+1, downloadMaxAttempts)
+			dt.mu.Unlock()
+			delay := time.NewTimer(wait)
 			select {
 			case <-dt.cancel:
 				delay.Stop()
@@ -362,12 +375,20 @@ func (dt *downloadTask) download() {
 				return
 			case <-delay.C:
 			}
+			select {
+			case <-dt.cancel:
+				dt.markFailed("下载已取消")
+				return
+			case dt.semaphore <- struct{}{}:
+				held = true
+			}
 			if err := dt.validateOwner(); err != nil {
 				dt.markFailed("授权码已失效，无法开始下载")
 				return
 			}
 			dt.mu.Lock()
-			dt.progress, dt.downloadedBytes, dt.lastSecondBytes, dt.downloadSpeed, dt.totalSize = 0, 0, 0, 0, 0
+			dt.downloadSpeed = 0
+			dt.lastSecondBytes = dt.downloadedBytes
 			dt.message = fmt.Sprintf("正在重新下载（第 %d/%d 次尝试）", attempt+1, downloadMaxAttempts)
 			dt.mu.Unlock()
 		}
@@ -377,7 +398,7 @@ func (dt *downloadTask) download() {
 			return
 		default:
 		}
-		lastErr = dt.downloadAttempt(taskContext)
+		lastErr = dt.downloadAttempt(taskContext, &partial)
 		if lastErr == nil {
 			return
 		}
@@ -392,7 +413,7 @@ func (dt *downloadTask) download() {
 
 // Only transient network and transfer errors are returned for retry. Local
 // file errors, cancellation and rejected imports finish the task immediately.
-func (dt *downloadTask) downloadAttempt(taskContext context.Context) error {
+func (dt *downloadTask) downloadAttempt(taskContext context.Context, partial *downloadPartial) error {
 	downloadContext, cancelDownload := context.WithCancelCause(taskContext)
 	defer cancelDownload(nil)
 	req, err := http.NewRequestWithContext(downloadContext, http.MethodGet, dt.url, nil)
@@ -401,6 +422,8 @@ func (dt *downloadTask) downloadAttempt(taskContext context.Context) error {
 		return nil
 	}
 	req.Header.Set("User-Agent", defaultDownloadUserAgent())
+	req.Header.Set("Accept-Encoding", "identity")
+	offset := partial.prepare(req)
 	if dt.referer != "" {
 		req.Header.Set("Referer", dt.referer)
 	}
@@ -414,10 +437,16 @@ func (dt *downloadTask) downloadAttempt(taskContext context.Context) error {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode == http.StatusPartialContent || (offset > 0 && resp.StatusCode == 416) {
+		if !partial.matches(resp, offset) {
+			partial.etag = ""
+			return errors.New("续传版本或范围不匹配，将从头下载")
+		}
+	} else if resp.StatusCode != http.StatusOK {
 		err := fmt.Errorf("HTTP错误: %d", resp.StatusCode)
 		if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-			if routeIP != "" {
+			partial.retryAfter = downloadRetryAfter(resp.Header.Get("Retry-After"))
+			if routeIP != "" && resp.StatusCode != 429 && partial.retryAfter == 0 {
 				globalSteamCDNSelector.MarkFailed(routeIP)
 			}
 			return err
@@ -432,6 +461,11 @@ func (dt *downloadTask) downloadAttempt(taskContext context.Context) error {
 
 	// 优先使用调用方指定的文件名；普通链接仍从响应头或 URL 推断。
 	fileName := dt.preferredFilename
+	if resp.StatusCode == 206 {
+		fileName = partial.name
+	} else {
+		offset = 0
+	}
 	if fileName == "" {
 		fileName = dt.determineFileName(resp)
 	}
@@ -444,40 +478,51 @@ func (dt *downloadTask) downloadAttempt(taskContext context.Context) error {
 	dt.mu.Unlock()
 
 	// 创建本地文件
-	// Keep retry attempts isolated even when they retain the same public task ID.
-	tempDir := filepath.Join(consts.AddonsBasePath, "temp", uuid.NewString())
+	tempDir := partial.dir
 	filePath := filepath.Join(tempDir, fileName)
 	err = os.MkdirAll(filepath.Dir(filePath), 0755)
 	if err != nil {
 		dt.markFailed(fmt.Sprintf("创建目录失败: %v", err))
 		return nil
 	}
-	defer os.RemoveAll(tempDir)
-
-	file, err := os.Create(filePath)
+	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	if offset > 0 {
+		flags = os.O_WRONLY | os.O_APPEND
+	}
+	file, err := os.OpenFile(filePath, flags, 0600)
 	if err != nil {
 		fmt.Printf("创建文件失败: %v\n", err)
 		dt.markFailed(fmt.Sprintf("创建文件失败: %v", err))
 		return nil
 	}
-	defer func() {
-		file.Close()
-		os.Remove(filePath) // 清理临时文件
-	}()
+	defer file.Close()
 
 	// 获取文件总大小
 	totalSize := resp.ContentLength
-	var downloaded int64 = 0
+	if offset > 0 {
+		totalSize = partial.total
+	} else {
+		partial.name = fileName
+		partial.total = totalSize
+		partial.etag = downloadStrongTag(resp.Header.Get("ETag"))
+	}
+	downloaded := offset
 
 	// 保存文件总大小到任务结构体中
 	dt.mu.Lock()
 	dt.totalSize = totalSize
+	dt.lastSecondBytes = offset
+	dt.downloadedBytes = offset
+	dt.progress = 0
+	if totalSize > 0 {
+		dt.progress = float64(offset) * 100 / float64(totalSize)
+	}
 	dt.mu.Unlock()
 
 	var received atomic.Int64
 	monitorContext, stopMonitor := context.WithCancel(downloadContext)
 	defer stopMonitor()
-	go monitorDownloadProgress(monitorContext, cancelDownload, &received, routeIP != "")
+	go monitorDownloadProgress(monitorContext, cancelDownload, &received, routeIP != "" && offset == 0 && partial.etag != "" && totalSize > 0)
 
 	buffer := make([]byte, 8192)
 	for {
@@ -488,7 +533,7 @@ func (dt *downloadTask) downloadAttempt(taskContext context.Context) error {
 				return nil
 			}
 			downloaded += int64(n)
-			received.Store(downloaded)
+			received.Store(downloaded - offset)
 			dt.updateProgress(downloaded, totalSize)
 		}
 		if taskContext.Err() != nil {
@@ -556,6 +601,9 @@ func (dt *downloadTask) downloadAttempt(taskContext context.Context) error {
 	}
 	dt.saveSuccessfulInstall(processedFiles)
 	dt.markCompleted()
+	if dt.workshopMeta != nil {
+		go logic.RefreshInstalledDependencies(dt.workshopMeta.WorkshopID)
+	}
 	return nil
 }
 

@@ -31,13 +31,20 @@ type MapSummary struct {
 type MapCampaignKey struct {
 	FirstMap     string
 	ChapterCount int
+	Chapters     []string
 }
 
 func MapCampaignKeys(campaigns []*Campaign) []MapCampaignKey {
 	keys := make([]MapCampaignKey, 0, len(campaigns))
 	for _, campaign := range campaigns {
 		if campaign != nil && len(campaign.Chapters) > 0 && campaign.Chapters[0] != nil {
-			keys = append(keys, MapCampaignKey{normalizeMapChapterCode(campaign.Chapters[0].Code), len(campaign.Chapters)})
+			codes := make([]string, 0, len(campaign.Chapters))
+			for _, chapter := range campaign.Chapters {
+				if chapter != nil {
+					codes = append(codes, normalizeMapChapterCode(chapter.Code))
+				}
+			}
+			keys = append(keys, MapCampaignKey{FirstMap: normalizeMapChapterCode(campaign.Chapters[0].Code), ChapterCount: len(campaign.Chapters), Chapters: codes})
 		}
 	}
 	return keys

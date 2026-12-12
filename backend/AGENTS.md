@@ -86,12 +86,14 @@ backend/
 | `manager_config.json` | 自助授权、统计、监控历史、VPK 精简、热重载命令、Steam CDN IP、磁盘使用率上限 |
 | `site_config.json` | 公开ICP备案展示文字与本分支 GitHub 更新仓库；备案默认空，环境变量可覆盖 |
 | `access_control.json` | 可信代理与面板黑白名单，带 revision |
+| `backups.yaml` | 整服备份记录 |
+| `.plugin-config-backups.json` | 单插件配置备份记录 |
 | `map_vpk_inspections.json` | 地图 VPK 检查缓存 |
 | `monitor.db` | 性能历史 |
 | `player_stats.db` | 玩家采样、别名和在线时长 |
 | `audit.db` | 操作审计 |
 
-插件状态、备份和 SourceMod 配置位于游戏目录或 addons 目录，不属于 `data/`。修改持久化格式时同时考虑旧数据迁移、原子替换、损坏恢复和并发读写。
+插件启用状态和插件包位于插件库，部署后的 SourceMod 配置位于游戏目录。整服备份迁移会在确认 `data/backups.yaml` 有效且与旧文件内容一致后清理插件库里的旧文件。内容不同或校验失败时保留旧文件。单插件配置备份直接写入 `data/`。修改持久化格式时同时考虑旧数据迁移、原子替换、损坏恢复和并发读写。
 
 ## CONVENTIONS
 

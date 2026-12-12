@@ -324,7 +324,7 @@ func probeSteamCDNTLSLatency(ctx context.Context, ip string) (time.Duration, err
 
 func measureSteamCDNSpeed(ctx context.Context, ip, testURL string) (float64, error) {
 	parsed, err := url.Parse(testURL)
-	if err != nil || !isSteamCDNDownloadHost(parsed.Hostname()) {
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Port() != "" || !isSteamCDNDownloadHost(parsed.Hostname()) {
 		return 0, fmt.Errorf("invalid Steam CDN speed test URL")
 	}
 	dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
@@ -342,13 +342,19 @@ func measureSteamCDNSpeed(ctx context.Context, ip, testURL string) (float64, err
 	request.Header.Set("User-Agent", defaultDownloadUserAgent())
 	request.Header.Set("Referer", "https://steamcommunity.com/")
 	start := time.Now()
-	response, err := (&http.Client{Transport: transport}).Do(request)
+	client := &http.Client{Transport: transport, Timeout: 6 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(request)
 	if err != nil {
 		return 0, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
 		return 0, fmt.Errorf("Steam CDN speed test returned %s", response.Status)
+	}
+	mime := strings.ToLower(response.Header.Get("Content-Type"))
+	if strings.HasPrefix(mime, "text/") || strings.HasPrefix(mime, "application/json") || strings.HasPrefix(mime, "image/") {
+		return 0, fmt.Errorf("unexpected Steam CDN test content type: %s", mime)
 	}
 	written, err := io.CopyN(io.Discard, response.Body, steamCDNSpeedTestBytes)
 	if err != nil && err != io.EOF {

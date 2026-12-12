@@ -8,6 +8,7 @@
     type MapPlayProgress,
     type MapPackageReference,
     type MapPackageRelations,
+    type LibraryRow,
     type MapSummaryItem,
     type MapWorkshopMeta,
   } from '../services/api';
@@ -24,21 +25,25 @@
   import { useMapLifecycle } from '../composables/useMapLifecycle';
   import { formatMapUploadTime } from '../utils/mapLifecycle';
   import { formatBytes } from '../utils/format';
-  import { getWorkshopPreviewURL, getWorkshopSteamURL } from '../utils/mapWorkshop';
+  import { displayAuthor, getWorkshopPreviewURL, getWorkshopSteamURL } from '../utils/mapWorkshop';
   import MapDownloadPanel from '../components/MapDownloadPanel.vue';
   import MapSyncProtection from '../components/MapSyncProtection.vue';
+  import MapPlayRecord from '../components/MapPlayRecord.vue';
   import { useCurrentMapProgress } from '../utils/useCurrentMapProgress';
   import { message, Modal } from 'ant-design-vue';
-  import { comparePackageNames, groupMapPackages, packageGroupRowClasses } from '../utils/mapPackageGroups';
+  import { comparePackageNames, groupMapPackages } from '../utils/mapPackageGroups';
+  import MapLibraryGroup from '../components/MapLibraryGroup.vue';
+  import MapFileActions from '../components/MapFileActions.vue';
   import {
     ReloadOutlined,
+    ExportOutlined,
+    RightOutlined,
     DeleteOutlined,
-    FileTextOutlined,
     ExclamationCircleOutlined,
-    EditOutlined,
-    CompressOutlined,
+    SearchOutlined,
+    ExpandAltOutlined,
+    VerticalAlignMiddleOutlined,
     SettingOutlined,
-    LinkOutlined,
     LockOutlined,
     UnlockOutlined,
   } from '@ant-design/icons-vue';
@@ -58,19 +63,49 @@
     setMapLocked,
     removeMaps,
   } = useMapLifecycle();
-  const maps = computed(() => lifecycleMaps.value.map((item) => ({
-    ...item,
-    size: item.missing ? 'unknown' : item.size_label || formatBytes(item.size),
-  })));
+  const maps = lifecycleMaps;
+  const fileSize = (item: LocalMap) => item.missing ? '未知' : item.size_label || formatBytes(item.size);
+  const totalSize = (files: LocalMap[]) => {
+    const bytes = files.reduce((sum, file) => sum + (file.missing ? 0 : file.size), 0);
+    return formatBytes(bytes) + (files.some(file => file.missing) ? '（不含缺失文件）' : '');
+  };
   const lockedMapCount = computed(() => lifecycleMaps.value.filter((item) => item.locked).length);
-  const historicalMapCount = computed(() => lifecycleMaps.value.filter((item) => !item.uploaded_at).length);
+  const stateFilter = ref('all');
+  const filterOptions = [
+    ['all', '全部状态'], ['live', '正在游玩'], ['won', '已通关'], ['unfinished', '未通关'], ['new', '未游玩'], ['locked', '已锁定'],
+  ].map(([value, label]) => ({ value, label }));
+  const progressFilter = computed(() => ['won', 'unfinished', 'new'].includes(stateFilter.value));
+  const folded = ref(new Set<string>());
+  const detailTab = ref('about');
+  const batchLocking = ref(false);
   const mapSummaries = ref<Record<string, MapSummaryItem>>({});
   const mapSummaryLoading = ref<Record<string, boolean>>({});
   const summaryRequests = new Map<string, number>();
+  const summaryCache = new Map<string, { revision: string; at: number }>();
+  const summaryAbort = new AbortController();
   let summaryRequestId = 0;
   let summaryDisposed = false;
   const viewActive = ref(true);
   const mapPackages = ref<Record<string, MapPackageRelations>>({});
+  const libraryRows = ref<LibraryRow[]>([]);
+  const detailRow = computed(() => libraryRows.value.find(row => row.name === detailMapName.value));
+  const libraryBusy = ref(false);
+  const galleryRevision = ref(0);
+  async function refreshWorkshop() {
+    const row = detailRow.value;
+    if (!row || libraryBusy.value || !isAdmin.value) return;
+    libraryBusy.value = true;
+    try {
+      await api.refreshMapWorkshop(row);
+      await loadMapPackages();
+      if (detailMapName.value !== row.name) return;
+      galleryRevision.value++;
+      if (packageError.value) message.warning('工坊已刷新，暂时无法读取关联文件');
+      else message.success('已刷新工坊信息');
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '地图信息更新失败');
+    } finally { libraryBusy.value = false; }
+  }
   const packageError = ref(false);
   let packageRequest: AbortController | undefined;
   const relatedPackages = computed(() => {
@@ -92,18 +127,23 @@
     packageRequest = request;
     packageError.value = false;
     try {
-      const items = await api.getMapPackageRelations(request.signal);
-      if (!request.signal.aborted) mapPackages.value = items;
+      const rows = await api.mapLibrary(request.signal);
+      if (request.signal.aborted) return;
+      const byId = new Map(rows.map(row => [row.id, row]));
+      const items: Record<string, MapPackageRelations> = Object.create(null);
+      for (const row of rows) items[row.name] = { has_chapters: !!row.library.chapter_count };
+      for (const row of rows) {
+        const main = byId.get(row.library.group_id);
+        if (row.library.role !== 'dependency' || !main || main === row) continue;
+        items[row.name]!.dependency_of = [{ name: main.name, title: main.library.title }];
+        (items[main.name]!.dependencies ??= []).push({ name: row.name, title: row.library.title });
+      }
+      libraryRows.value = rows;
+      mapPackages.value = items;
     } catch {
       if (!request.signal.aborted) packageError.value = true;
     }
   };
-  const currentGame = useCurrentMapProgress(
-    computed(() => viewActive.value && activeTab.value === 'local'),
-    (filename, summary) => {
-      mapSummaries.value = { ...mapSummaries.value, [filename]: summary };
-    }
-  );
   const searchQuery = ref('');
   const trimmingMaps = ref<Record<string, boolean>>({});
   const renameVisible = ref(false);
@@ -128,9 +168,16 @@
   const detailCampaignTitle = computed(() =>
     detailCampaigns.value.map((campaign) => campaign.Title || '未命名战役').join(' / ')
   );
-  const detailModalTitle = computed(
-    () => `地图详情 - ${detailWorkshop.value?.title || detailCampaignTitle.value || detailMapName.value}`
+  const detailDrawerTitle = computed(
+    () => detailRow.value?.library.title || detailWorkshop.value?.title || detailCampaignTitle.value || detailMapName.value
   );
+  const detailByline = computed(() => {
+    const meta = detailRow.value?.library;
+    const chapters = meta?.chapter_count || detailCampaigns.value.reduce((n, c) => n + (c.Chapters?.length || 0), 0);
+    return [displayAuthor(meta?.author_name || detailWorkshop.value?.author),
+      chapters ? `${chapters} 关` : meta?.role === 'dependency' ? '依赖包' : meta?.role === 'shared' ? '共享资源' : '',
+      meta?.part && meta.part_total ? `第 ${meta.part} / ${meta.part_total} 卷` : ''].filter(Boolean).join(' · ');
+  });
 
   // Local Maps Logic
   type LocalMap = typeof maps.value[number];
@@ -142,21 +189,54 @@
     compareMaps,
     (map) => mapPackages.value[map.name]?.has_chapters ? 2 : Number(!!mapPackages.value[map.name]?.dependencies?.length),
   ).sort(([left], [right]) => compareMaps(left, right)));
+  const matchesState = (file: LocalMap): boolean => {
+    const summary = mapSummaries.value[file.name];
+    const history = summary?.play_progress ?? [];
+    const live = currentGame.value?.filename === file.name;
+    switch (stateFilter.value) {
+      case 'live': return live;
+      case 'locked': return file.locked;
+      case 'won': return history.some(record => !!record.last_completed_at || record.status === 'completed');
+      case 'unfinished': return (live || !!history.length) && !history.some(record => record.last_completed_at || record.status === 'completed');
+      case 'new': return !!summary?.chapter_count && summary.play_progress_available !== false && !live && !history.length;
+      default: return true;
+    }
+  };
   const filteredGroups = computed(() => {
     const q = searchQuery.value.trim().toLowerCase();
-    if (!q) return packageGroups.value;
-    return packageGroups.value.filter((group) => group.some((map) => {
-      const summary = mapSummaries.value[map.name];
-      return [map.name, map.title, summary?.workshop?.title, summary?.workshop?.author,
-        summary?.workshop?.workshop_id, summary?.title, ...(summary?.campaigns ?? [])]
-        .some((value) => value?.toLowerCase().includes(q));
-    }));
+    return packageGroups.value.filter(group => {
+      if (stateFilter.value !== 'all' && !group.some(matchesState)) return false;
+      return !q || group.some(map => {
+        const summary = mapSummaries.value[map.name];
+        return [map.name, map.title, summary?.workshop?.title, summary?.workshop?.author,
+          summary?.workshop?.workshop_id, summary?.title, ...(summary?.campaigns ?? [])]
+          .some(value => value?.toLowerCase().includes(q));
+      });
+    });
   });
-  const groupRowClasses = computed(() => packageGroupRowClasses(packageGroups.value));
-  const mapRowClass = (map: LocalMap) => groupRowClasses.value.get(map.name) ?? '';
-
-  const onSelectChange = (keys: any[]) => {
-    selectedRowKeys.value = keys;
+  const filteredFiles = computed(() => filteredGroups.value.flat());
+  const multiGroups = computed(() => filteredGroups.value.filter(group => group.length > 1));
+  const anyExpanded = computed(() => multiGroups.value.some(([lead]) => !folded.value.has(lead.name)));
+  const toggleAll = () => {
+    const close = anyExpanded.value;
+    for (const [lead] of multiGroups.value) {
+      if (close) folded.value.add(lead.name);
+      else folded.value.delete(lead.name);
+    }
+  };
+  const toggleGroup = (name: string) => {
+    if (!folded.value.delete(name)) folded.value.add(name);
+  };
+  const selected = computed(() => new Set(selectedRowKeys.value));
+  const selectedFiles = computed(() => maps.value.filter(file => selected.value.has(file.name)));
+  const toggleSelection = (names: string[]) => {
+    const keys = new Set(selected.value);
+    const clear = names.every(name => keys.has(name));
+    for (const name of names) {
+      if (clear) keys.delete(name);
+      else keys.add(name);
+    }
+    selectedRowKeys.value = [...keys];
   };
 
   const confirmDeleteMaps = (names: string[]) => {
@@ -176,6 +256,32 @@
   };
 
   const batchDeleteMaps = () => confirmDeleteMaps(selectedRowKeys.value);
+  const busy = computed(() => removing.value || batchLocking.value || Object.values(lockingMaps.value).some(Boolean));
+  const batchLock = async (locked: boolean) => {
+    if (!isAdmin.value || busy.value || loadError.value) return;
+    const files = selectedFiles.value.filter(file => file.locked !== locked && !file.missing);
+    if (!files.length) return;
+    batchLocking.value = true;
+    const failed: string[] = [];
+    try {
+      // 逐个校验勾选时的版本，批量结束后只刷新一次完整列表。
+      for (const file of files) {
+        if (summaryDisposed) return;
+        try {
+          await api.setMapLocked(file.name, locked, file.revision);
+        } catch (error) {
+          failed.push(file.name + '：' + String(error));
+        }
+      }
+      if (summaryDisposed) return;
+      await loadMaps();
+      const result = '已' + (locked ? '锁定 ' : '解锁 ') + (files.length - failed.length) + ' 个文件';
+      if (failed.length) Modal.warning({ title: result + '，失败 ' + failed.length + ' 个', content: failed.join('；') });
+      else message.success(result);
+    } finally {
+      batchLocking.value = false;
+    }
+  };
 
   const deleteMap = async (name: string) => {
     confirmDeleteMaps([name]);
@@ -226,12 +332,15 @@
     renameVisible.value = true;
   };
 
-  const openMapDetail = async (name: string) => {
+  const openMapDetail = async (name: string, tab = 'about') => {
     if (!canOpenMapDetail(name)) return;
 
+    detailTab.value = tab;
     detailMapName.value = name;
     detailCampaigns.value = [];
     detailProgress.value = [];
+    detailHistoryRefreshing.value = false;
+    historyError.value = '';
     detailProgressAvailable.value = true;
     detailWorkshop.value = mapSummaries.value[name]?.workshop || null;
     detailError.value = '';
@@ -294,14 +403,28 @@
     hotReloadConfigVisible.value = true;
   };
 
-  const mapColumns = [
-    { title: '地图名称', dataIndex: 'name', key: 'name' },
-    { title: '游玩进度', key: 'progress', width: '10%' },
-    { title: '类型', key: 'type', width: 90 },
-    { title: '最近下载', key: 'downloaded', width: '14%' },
-    { title: '大小', dataIndex: 'size', key: 'size', width: 104 },
-    { title: '操作', key: 'action', width: 212, align: 'right' as const },
-  ];
+  const detailFile = computed(() => maps.value.find(file => file.name === detailMapName.value));
+  const detailLive = computed(() => currentGame.value?.filename === detailMapName.value ? currentGame.value : null);
+  const detailHistoryRefreshing = ref(false);
+  const historyError = ref('');
+  const refreshOpenHistory = async () => {
+    if (!detailVisible.value || detailLoading.value || detailHistoryRefreshing.value || detailTab.value !== 'history') return;
+    const id = detailRequestID;
+    detailHistoryRefreshing.value = true;
+    try {
+      const detail = await api.getMapMissionDetail(detailMapName.value);
+      if (id !== detailRequestID) return;
+      detailProgressAvailable.value = detail.play_progress_available !== false;
+      if (detailProgressAvailable.value) detailProgress.value = detail.play_progress ?? [];
+      historyError.value = '';
+    } catch (error) {
+      if (id === detailRequestID) historyError.value = '刷新游玩记录失败：' + String(error);
+    } finally {
+      if (id === detailRequestID) detailHistoryRefreshing.value = false;
+    }
+  };
+  watch(detailVisible, open => { if (!open) detailRequestID++; });
+  watch(detailTab, () => { void refreshOpenHistory(); });
 
   const mapDetailChapterColumns = [
     { title: '章节名', dataIndex: 'Title', key: 'title', width: 180 },
@@ -312,22 +435,27 @@
   const page = ref(1);
   const pageSize = ref(10);
   const pageSizeOptions = [10, 20, 50, 100].map((size) => ({ value: size, label: `每页 ${size} 条` }));
-  const mapCount = computed(() => filteredGroups.value.reduce((count, group) => count + group.length, 0));
+  const mapCount = computed(() => filteredFiles.value.length);
   const pages = computed(() => {
-    const result: LocalMap[][] = [];
-    let rows: LocalMap[] = [];
+    const result: typeof filteredGroups.value[] = [];
+    let rows: typeof filteredGroups.value = [];
+    let count = 0;
     for (const group of filteredGroups.value) {
-      if (rows.length && rows.length + group.length > pageSize.value) {
+      if (count && count + group.length > pageSize.value) {
         result.push(rows);
         rows = [];
+        count = 0;
       }
-      rows.push(...group);
+      rows.push(group);
+      count += group.length;
     }
     if (rows.length) result.push(rows);
     return result;
   });
   const currentPage = computed(() => Math.min(page.value, Math.max(1, pages.value.length)));
-  const currentPageMaps = computed(() => pages.value[currentPage.value - 1] ?? []);
+  const currentGroups = computed(() => pages.value[currentPage.value - 1] ?? []);
+  const currentPageMaps = computed(() => currentGroups.value.flat());
+  const pageSelected = computed(() => currentPageMaps.value.filter(map => selected.value.has(map.name)).length);
   watch(currentPage, (value) => { page.value = value; });
   watch(pageSize, () => { page.value = 1; });
 
@@ -352,15 +480,19 @@
     mapSummaryLoading.value = { ...mapSummaryLoading.value, ...loadingPatch };
 
     try {
-      const items = await api.getMapSummaries(uniqueNames);
+      const signal = AbortSignal.any([summaryAbort.signal, AbortSignal.timeout(10000)]);
+      const items = await api.getMapSummaries(uniqueNames, signal);
       if (summaryDisposed) return;
       const currentRevisions = new Map(lifecycleMaps.value.map((item) => [item.name, item.revision]));
       const currentItems = Object.fromEntries(Object.entries(items).filter(([name]) =>
         summaryRequests.get(name) === requestId && revisions.get(name) === currentRevisions.get(name)
       ));
+      for (const name of Object.keys(currentItems)) {
+        summaryCache.set(name, { revision: revisions.get(name)!, at: Date.now() });
+      }
       mapSummaries.value = { ...mapSummaries.value, ...currentItems };
     } catch (e) {
-      console.error('Failed to load map summaries', e);
+      if (!summaryDisposed) console.error('Failed to load map summaries', e);
     } finally {
       if (summaryDisposed) return;
       const nextLoading = { ...mapSummaryLoading.value };
@@ -372,18 +504,38 @@
   };
 
   const loadCurrentPageMapSummaries = () => loadMapSummaries(currentPageMapNames.value);
-
+  const needsSummary = (file: LocalMap) => {
+    const cached = summaryCache.get(file.name);
+    return !mapSummaryLoading.value[file.name] && (!cached || cached.revision !== file.revision || Date.now() - cached.at >= 15000);
+  };
+  const currentGame = useCurrentMapProgress(
+    computed(() => viewActive.value && activeTab.value === 'local'),
+    async () => {
+      // 两个请求独立刷新，不让摘要或抽屉的延迟叠加到 RCON 轮询间隔。
+      void refreshOpenHistory();
+      void loadCurrentPageMapSummaries();
+    }
+  );
+  watch(() => currentGame.value?.filename, (name, previous) => {
+    const offPage = [name, previous].filter((item): item is string =>
+      !!item && !currentPageMapNames.value.includes(item) && maps.value.some(file => file.name === item));
+    if (offPage.length) void loadMapSummaries(offPage);
+  });
+  const refreshMapList = async () => {
+    await loadMaps();
+    await loadCurrentPageMapSummaries();
+  };
   const loadSearchMapSummaries = () => {
-    if (!searchQuery.value.trim()) return;
-    loadMapSummaries(maps.value.map((map) => map.name));
+    if (!searchQuery.value.trim() && !progressFilter.value) return;
+    const names = maps.value.filter(file => needsSummary(file) && (progressFilter.value ||
+      summaryCache.get(file.name)?.revision !== file.revision)).map(file => file.name);
+    void loadMapSummaries(names);
   };
 
   const getMapSummaryTitle = (name: string) => mapSummaries.value[name]?.title || '';
   const getMapSummaryChapterCount = (name: string) => mapSummaries.value[name]?.chapter_count || 0;
   const canOpenMapDetail = (name: string) =>
     getMapSummaryChapterCount(name) > 0 || !!mapSummaries.value[name]?.workshop || !!mapPackages.value[name];
-  const getMapSummaryError = (name: string) => mapSummaries.value[name]?.error || '';
-  const isMapSummaryLoading = (name: string) => !!mapSummaryLoading.value[name];
   const getMapSteamURL = (name: string) => getWorkshopSteamURL(mapSummaries.value[name]?.workshop);
   const isPreviewFailed = (workshop?: MapWorkshopMeta | null) =>
     failedPreviewURLs.value.has(getWorkshopPreviewURL(workshop));
@@ -442,9 +594,7 @@
     (event.currentTarget as HTMLElement | null)?.click();
   };
 
-  // 表格单元格的浮层挂到 body：App 级 getPopupContainer 返回触发元素的父节点，
-  // 而该节点未定位、最近的定位祖先却是 position: relative 的 td，
-  // 会让气泡偏移到表头位置。
+  // 浮层挂到 body，避免列表容器裁剪。
   const getBody = () => document.body;
 
   const openGlobalScripts = (mapName: string) => {
@@ -461,24 +611,36 @@
     void Promise.all([loadMaps(), loadMapSummaries([mapName])]);
   };
 
-  watch(searchQuery, () => {
+  watch([searchQuery, stateFilter], () => {
     page.value = 1;
     loadSearchMapSummaries();
   });
+  watch(searchQuery, query => {
+    if (query.trim()) folded.value.clear();
+  });
 
-  watch(maps, () => {
+  watch(maps, (files, previous) => {
+    const revisions = new Map(files.map(file => [file.name, file.revision]));
+    for (const file of previous) {
+      if (file.revision === revisions.get(file.name)) continue;
+      summaryCache.delete(file.name);
+      summaryRequests.delete(file.name);
+      delete mapSummaries.value[file.name];
+      delete mapSummaryLoading.value[file.name];
+    }
     loadSearchMapSummaries();
     if (maps.value.length) {
       void loadMapPackages();
     } else {
       packageRequest?.abort();
       mapPackages.value = {};
+      libraryRows.value = [];
       packageError.value = false;
     }
   });
 
   watch(currentPageMapNamesKey, () => {
-    loadCurrentPageMapSummaries();
+    void loadMapSummaries(currentPageMaps.value.filter(needsSummary).map(file => file.name));
   });
 
   onMounted(() => {
@@ -488,6 +650,7 @@
   onDeactivated(() => { viewActive.value = false; });
   onBeforeUnmount(() => {
     summaryDisposed = true;
+    summaryAbort.abort();
     packageRequest?.abort();
   });
 
@@ -498,330 +661,199 @@
 
 <template>
   <div class="maps-page h-full">
-    <a-tabs v-model:activeKey="activeTab" type="card">
+    <a-tabs v-model:activeKey="activeTab" class="map-nav" type="line">
       <a-tab-pane key="local" tab="地图管理">
         <div class="maps-list grid min-w-0 gap-4">
           <a-alert v-if="packageError" type="warning" show-icon message="地图包关系暂不可用">
             <template #action><a-button size="small" @click="loadMapPackages">重试</a-button></template>
           </a-alert>
-          <div class="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
-            <span class="mr-1">共 {{ maps.length }} 个地图</span>
-            <a-tag color="gold" class="!m-0"><LockOutlined /> 已锁定 {{ lockedMapCount }}</a-tag>
-            <a-tag class="!m-0">历史地图 {{ historicalMapCount }}</a-tag>
-            <span class="hidden sm:inline">锁定地图始终保留；历史地图不参与自动清理</span>
-          </div>
           <a-alert v-if="loadError" class="map-load-alert" type="error" show-icon :message="`加载地图列表失败：${loadError}`" description="当前列表可能不是最新状态，请重新读取后核对。">
             <template #action><a-button size="small" :loading="loading" @click="loadMaps">重试</a-button></template>
           </a-alert>
           <MapRemovalResult v-if="removalFeedback" :feedback="removalFeedback" @close="removalFeedback = null" />
-          <!-- Actions Bar -->
-          <div class="maps-toolbar flex min-w-0 flex-col justify-between gap-4 xl:flex-row">
-            <div class="min-w-0 w-full xl:w-1/3 xl:max-w-sm xl:shrink-0">
-              <a-input-search v-model:value="searchQuery" placeholder="搜索地图名称、作者或 Workshop ID" allow-clear />
-            </div>
-            <div class="flex min-w-0 flex-wrap gap-2">
-              <a-button
-                v-if="selectedRowKeys.length > 0"
-                danger
-                @click="batchDeleteMaps"
-                :loading="removing"
-                :disabled="removing || Boolean(loadError)"
-                class="!flex !items-center !justify-center"
-              >
-                <template #icon><delete-outlined /></template>
-                删除选中
-                ({{ selectedRowKeys.length }})
+          <div class="maps-toolbar">
+            <a-input v-model:value="searchQuery" class="map-search" placeholder="搜索地图、作者或 Workshop ID" aria-label="搜索地图、作者或 Workshop ID" allow-clear>
+              <template #prefix><SearchOutlined /></template>
+            </a-input>
+            <a-select v-model:value="stateFilter" :options="filterOptions" aria-label="筛选游玩状态" class="state-filter" />
+            <div class="toolbar-actions">
+              <a-button @click="refreshMapList" :loading="loading" title="刷新地图列表">
+                <template #icon><ReloadOutlined /></template>刷新
               </a-button>
-              <a-button
-                @click="loadMaps"
-                :loading="loading"
-                class="!flex !items-center !justify-center"
-              >
-                <template #icon><reload-outlined /></template>
-                刷新
-              </a-button>
+              <MapQueueButton />
               <a-button-group class="!flex">
                 <MapHotReloadButton />
-                <a-button
-                  v-if="isAdmin"
-                  @click="openHotReloadConfig"
-                  class="!flex !min-w-10 !items-center !justify-center"
-                  title="设置热重载指令"
-                >
-                  <template #icon><setting-outlined /></template>
+                <a-button v-if="isAdmin" @click="openHotReloadConfig" title="设置热重载指令" aria-label="设置热重载指令">
+                  <template #icon><SettingOutlined /></template>
                 </a-button>
               </a-button-group>
-              <MapQueueButton />
-              <a-button
-                danger
-                @click="confirmClearMaps"
-                :loading="removing"
-                :disabled="removing || loading || Boolean(loadError) || maps.length === 0"
-                class="!flex !items-center !justify-center"
-              >
-                <template #icon><delete-outlined /></template>
-                清空地图
+              <a-button danger @click="confirmClearMaps" :loading="removing" title="清空地图" aria-label="清空地图"
+                :disabled="busy || loading || Boolean(loadError) || !maps.length">
+                <template #icon><DeleteOutlined /></template>
               </a-button>
             </div>
           </div>
-
-          <!-- Maps Table -->
-          <a-table
-            :columns="mapColumns"
-            :dataSource="currentPageMaps"
-            :loading="loading"
-            :pagination="false"
-            :row-class-name="mapRowClass"
-            rowKey="name"
-            class="map-catalog-table"
-            table-layout="fixed"
-            :row-selection="{ selectedRowKeys: selectedRowKeys, onChange: onSelectChange, preserveSelectedRowKeys: true }"
-            :scroll="{ x: 1120 }"
-          >
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'name'">
-                <div class="min-w-0">
-                  <MapWorkshopInfo
-                    :name="record.name"
-                    :title="getMapSummaryTitle(record.name) || record.title"
-                    :workshop="mapSummaries[record.name]?.workshop"
-                    :loading="isMapSummaryLoading(record.name)"
-                    :disabled="!canOpenMapDetail(record.name)"
-                    :preview-failed="isPreviewFailed(mapSummaries[record.name]?.workshop)"
-                    @details="openMapDetail(record.name)"
-                    @image-error="markPreviewFailed"
-                  />
-                  <div
-                    v-if="record.locked || record.error || (!isMapSummaryLoading(record.name) && hasMapInspectionWarnings(record.name))"
-                    class="map-warnings"
-                  >
-                    <a-tag v-if="record.locked" color="gold" class="!m-0"><LockOutlined /> 已锁定</a-tag>
-                    <span v-if="record.error" class="text-amber-600 dark:text-amber-400">{{ record.error }}</span>
-                    <template v-if="!isMapSummaryLoading(record.name)">
-                      <a-popover
-                        v-if="getMissingDictionaryChapters(record.name).length > 0"
-                        title="缺失字典的章节"
-                        trigger="click"
-                        placement="bottomLeft"
-                        overlayClassName="map-inspection-popover"
-                        :getPopupContainer="getBody"
-                      >
-                        <template #content>
-                          <div class="map-inspection-list" role="list">
-                            <div
-                              v-for="chapter in getMissingDictionaryChapters(record.name)"
-                              :key="chapter.bsp_path"
-                              class="map-inspection-item"
-                              role="listitem"
-                            >
-                              <div class="map-inspection-primary">
-                                {{ getChapterDisplayName(chapter) }}
-                              </div>
-                              <div
-                                v-if="getChapterDisplayCode(chapter)"
-                                class="map-inspection-secondary"
-                              >
-                                {{ getChapterDisplayCode(chapter) }}
-                              </div>
-                            </div>
-                          </div>
-                        </template>
-                        <a-tag
-                          color="red"
-                          class="clickable-risk-tag"
-                          role="button"
-                          tabindex="0"
-                          @keydown.enter.prevent.stop="activatePopoverTag"
-                          @keydown.space.prevent.stop="activatePopoverTag"
-                        >
-                          字典缺失 {{ getMissingDictionaryChapters(record.name).length }}
-                        </a-tag>
-                      </a-popover>
-
-                      <a-popover
-                        v-if="hasDictionaryInspectionError(record.name)"
-                        title="字典检测异常"
-                        trigger="click"
-                        placement="bottomLeft"
-                        overlayClassName="map-inspection-popover"
-                        :getPopupContainer="getBody"
-                      >
-                        <template #content>
+          <div class="library-summary">
+            <div class="counts" aria-live="polite">
+              <a-checkbox v-if="currentPageMaps.length" :checked="pageSelected === currentPageMaps.length"
+                :indeterminate="pageSelected > 0 && pageSelected < currentPageMaps.length"
+                title="全选本页文件" aria-label="全选本页文件" @change="toggleSelection(currentPageMapNames)" />
+              <span>{{ filteredGroups.length }} 组</span>
+              <span>{{ mapCount }} 个文件</span>
+              <span class="total-size">{{ totalSize(filteredFiles) }}</span>
+              <span title="锁定地图始终保留"><LockOutlined /> 已锁定 {{ filteredFiles.filter(file => file.locked).length }}</span>
+              <span title="无上传时间的历史地图不参与自动清理">历史地图 {{ filteredFiles.filter(file => !file.uploaded_at).length }}</span>
+            </div>
+            <button v-if="multiGroups.length" type="button" @click="toggleAll">
+              <VerticalAlignMiddleOutlined v-if="anyExpanded" /><ExpandAltOutlined v-else />
+              {{ anyExpanded ? '全部收起' : '全部展开' }}
+            </button>
+          </div>
+          <div v-if="selectedRowKeys.length" class="bulk">
+            <span>已选 {{ selectedRowKeys.length }} 个文件 · {{ totalSize(selectedFiles) }}</span>
+            <template v-if="isAdmin">
+              <a-button type="text" size="small" :disabled="busy || !!loadError || !selectedFiles.some(file => !file.locked && !file.missing)" @click="batchLock(true)"><LockOutlined /> 锁定</a-button>
+              <a-button type="text" size="small" :disabled="busy || !!loadError || !selectedFiles.some(file => file.locked && !file.missing)" @click="batchLock(false)"><UnlockOutlined /> 解锁</a-button>
+            </template>
+            <a-button type="text" size="small" danger :disabled="busy || !!loadError" :loading="removing" @click="batchDeleteMaps"><DeleteOutlined /> 删除选中</a-button>
+            <a-button type="text" size="small" @click="selectedRowKeys = []">取消选择</a-button>
+          </div>
+          <div class="library-rows">
+            <a-spin v-if="loading && !maps.length" class="py-10" />
+            <a-empty v-else-if="!mapCount && !loadError" :description="maps.length ? '没有匹配的地图' : '暂无地图'">
+              <a-button v-if="searchQuery || stateFilter !== 'all'" @click="searchQuery = ''; stateFilter = 'all'">清除筛选</a-button>
+            </a-empty>
+            <MapLibraryGroup v-for="group in currentGroups" :key="group[0].name" :group="group"
+              :summaries="mapSummaries" :packages="mapPackages" :loading="mapSummaryLoading" :current-game="currentGame"
+              :folded="folded.has(group[0].name)" :selected="selected" :failed-previews="failedPreviewURLs"
+              :can-open="canOpenMapDetail" :has-warnings="hasMapInspectionWarnings"
+              @fold="toggleGroup(group[0].name)" @select="toggleSelection([$event])" @details="openMapDetail" @image-error="markPreviewFailed">
+              <template #actions="{ record, single }">
+                <MapFileActions :file="record" :single="single" :admin="isAdmin" :available="canOpenMapDetail(record.name)"
+                  :steamURL="getMapSteamURL(record.name)" :removing="removing || batchLocking" :locking="!!lockingMaps[record.name]"
+                  :trimming="!!trimmingMaps[record.name]" :load-error="!!loadError" @details="openMapDetail(record.name)"
+                  @lock="toggleMapLock(record.name)" @rename="openRenameModal(record.name)" @trim="trimMap(record.name)" @remove="deleteMap(record.name)" />
+              </template>
+              <template #warnings="{ record }">
+                <div
+                  v-if="record.locked || record.error || hasMapInspectionWarnings(record.name)"
+                  class="map-warnings"
+                >
+                  <a-tag v-if="record.locked && !isAdmin" color="gold" class="!m-0"><LockOutlined /> 已锁定</a-tag>
+                  <span v-if="record.error" class="text-amber-600 dark:text-amber-400">{{ record.error }}</span>
+                  <template v-if="hasMapInspectionWarnings(record.name)">
+                    <a-popover
+                      v-if="getMissingDictionaryChapters(record.name).length > 0"
+                      title="缺失字典的章节"
+                      trigger="click"
+                      placement="bottomLeft"
+                      overlayClassName="map-inspection-popover"
+                      :getPopupContainer="getBody"
+                    >
+                      <template #content>
+                        <div class="map-inspection-list" role="list">
                           <div
-                            v-if="getUnreadableDictionaryChapters(record.name).length > 0"
-                            class="map-inspection-list"
-                            role="list"
+                            v-for="chapter in getMissingDictionaryChapters(record.name)"
+                            :key="chapter.bsp_path"
+                            class="map-inspection-item"
+                            role="listitem"
                           >
+                            <div class="map-inspection-primary">
+                              {{ getChapterDisplayName(chapter) }}
+                            </div>
                             <div
-                              v-for="chapter in getUnreadableDictionaryChapters(record.name)"
-                              :key="chapter.bsp_path"
-                              class="map-inspection-item"
-                              role="listitem"
+                              v-if="getChapterDisplayCode(chapter)"
+                              class="map-inspection-secondary"
                             >
-                              <div class="map-inspection-primary">{{ chapter.bsp_path }}</div>
-                              <div class="map-inspection-secondary">
-                                {{ chapter.message || '无法解析 BSP' }}
-                              </div>
+                              {{ getChapterDisplayCode(chapter) }}
                             </div>
                           </div>
-                          <div v-else class="map-inspection-empty">
-                            无法解析 VPK 目录或 BSP 内容。
-                          </div>
-                        </template>
-                        <a-tag
-                          color="orange"
-                          class="clickable-risk-tag"
-                          role="button"
-                          tabindex="0"
-                          @keydown.enter.prevent.stop="activatePopoverTag"
-                          @keydown.space.prevent.stop="activatePopoverTag"
-                        >
-                          字典检测异常
-                        </a-tag>
-                      </a-popover>
-
+                        </div>
+                      </template>
                       <a-tag
-                        v-if="getGlobalScriptCount(record.name) > 0"
-                        color="orange"
-                        class="clickable-risk-tag"
-                        role="button"
-                        tabindex="0"
-                        @click="openGlobalScripts(record.name)"
-                        @keydown.enter.prevent.stop="openGlobalScripts(record.name)"
-                        @keydown.space.prevent.stop="openGlobalScripts(record.name)"
-                      >
-                        存在全局脚本 {{ getGlobalScriptCount(record.name) }}
-                      </a-tag>
-
-                      <a-tag
-                        v-if="getScriptOverrideCount(record.name) > 0"
                         color="red"
                         class="clickable-risk-tag"
                         role="button"
                         tabindex="0"
-                        @click="openScriptOverrides(record.name)"
-                        @keydown.enter.prevent.stop="openScriptOverrides(record.name)"
-                        @keydown.space.prevent.stop="openScriptOverrides(record.name)"
+                        @keydown.enter.prevent.stop="activatePopoverTag"
+                        @keydown.space.prevent.stop="activatePopoverTag"
                       >
-                        脚本覆盖 {{ getScriptOverrideCount(record.name) }}
+                        字典缺失 {{ getMissingDictionaryChapters(record.name).length }}
                       </a-tag>
-                    </template>
-                  </div>
-                </div>
-              </template>
-              <template v-else-if="column.key === 'progress'">
-                <div v-if="currentGame && currentGame.filename === record.name" class="map-progress">
-                  <a-tag :color="playStatusColors.playing">游玩中 {{ currentGame.index }}/{{ currentGame.total }}</a-tag>
-                  <span>已完成 {{ currentGame.completed }} 关</span>
-                </div>
-                <template v-else>
-                  <div v-for="progress in mapSummaries[record.name]?.play_progress" :key="progress.first_map" class="map-progress">
-                    <a-tag :color="progress.status === 'playing' ? 'default' : playStatusColors[progress.status]">
-                      {{ progress.status === 'playing' ? '最近游玩' : playStatusLabels[progress.status] || progress.status }}
+                    </a-popover>
+
+                    <a-popover
+                      v-if="hasDictionaryInspectionError(record.name)"
+                      title="字典检测异常"
+                      trigger="click"
+                      placement="bottomLeft"
+                      overlayClassName="map-inspection-popover"
+                      :getPopupContainer="getBody"
+                    >
+                      <template #content>
+                        <div
+                          v-if="getUnreadableDictionaryChapters(record.name).length > 0"
+                          class="map-inspection-list"
+                          role="list"
+                        >
+                          <div
+                            v-for="chapter in getUnreadableDictionaryChapters(record.name)"
+                            :key="chapter.bsp_path"
+                            class="map-inspection-item"
+                            role="listitem"
+                          >
+                            <div class="map-inspection-primary">{{ chapter.bsp_path }}</div>
+                            <div class="map-inspection-secondary">
+                              {{ chapter.message || '无法解析 BSP' }}
+                            </div>
+                          </div>
+                        </div>
+                        <div v-else class="map-inspection-empty">
+                          无法解析 VPK 目录或 BSP 内容。
+                        </div>
+                      </template>
+                      <a-tag
+                        color="orange"
+                        class="clickable-risk-tag"
+                        role="button"
+                        tabindex="0"
+                        @keydown.enter.prevent.stop="activatePopoverTag"
+                        @keydown.space.prevent.stop="activatePopoverTag"
+                      >
+                        字典检测异常
+                      </a-tag>
+                    </a-popover>
+
+                    <a-tag
+                      v-if="getGlobalScriptCount(record.name) > 0"
+                      color="orange"
+                      class="clickable-risk-tag"
+                      role="button"
+                      tabindex="0"
+                      @click="openGlobalScripts(record.name)"
+                      @keydown.enter.prevent.stop="openGlobalScripts(record.name)"
+                      @keydown.space.prevent.stop="openGlobalScripts(record.name)"
+                    >
+                      存在全局脚本 {{ getGlobalScriptCount(record.name) }}
                     </a-tag>
-                    <span>已完成 {{ progress.completed_chapters }} 关</span>
-                  </div>
-                  <span v-if="!mapSummaries[record.name]?.play_progress?.length" class="text-gray-500">—</span>
-                </template>
-              </template>
-              <template v-else-if="column.key === 'type'">
-                <a-tag v-if="mapPackages[record.name]?.has_chapters || getMapSummaryChapterCount(record.name) > 0" color="blue" class="!m-0">地图包</a-tag>
-                <a-tag v-else-if="relatedPackages[record.name]?.length" color="gold" class="!m-0">依赖包</a-tag>
-                <span
-                  v-else-if="!isMapSummaryLoading(record.name) && getMapSummaryError(record.name)"
-                  class="map-secondary"
-                  :title="getMapSummaryError(record.name)"
-                >未识别</span>
-                <span v-else class="map-secondary">—</span>
-              </template>
-              <template v-else-if="column.key === 'downloaded'">
-                <div class="map-timestamp" :title="formatMapUploadTime(record.uploaded_at)">
-                  <span>{{ formatMapTime(mapSummaries[record.name]?.downloaded_at) }}</span>
-                  <span class="map-secondary">{{ record.uploaded_at ? formatMapUploadTime(record.uploaded_at) : '历史地图' }}</span>
+
+                    <a-tag
+                      v-if="getScriptOverrideCount(record.name) > 0"
+                      color="red"
+                      class="clickable-risk-tag"
+                      role="button"
+                      tabindex="0"
+                      @click="openScriptOverrides(record.name)"
+                      @keydown.enter.prevent.stop="openScriptOverrides(record.name)"
+                      @keydown.space.prevent.stop="openScriptOverrides(record.name)"
+                    >
+                      脚本覆盖 {{ getScriptOverrideCount(record.name) }}
+                    </a-tag>
+                  </template>
                 </div>
               </template>
-              <template v-else-if="column.key === 'size'">
-                <span class="map-secondary map-size">{{ record.size }}</span>
-              </template>
-              <template v-else-if="column.key === 'action'">
-                <a-space :size="2" class="map-catalog-actions">
-                  <a-button
-                    size="small"
-                    type="text"
-                    :disabled="!canOpenMapDetail(record.name)"
-                    @click="openMapDetail(record.name)"
-                    class="!flex !items-center !justify-center"
-                    :title="canOpenMapDetail(record.name) ? '查看详情' : '暂无工坊或章节信息'"
-                    :aria-label="`查看 ${record.name} 详情`"
-                  >
-                    <template #icon><file-text-outlined /></template>
-                  </a-button>
-                  <a-button
-                    v-if="getMapSteamURL(record.name)"
-                    size="small"
-                    type="text"
-                    :href="getMapSteamURL(record.name)"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="Steam 创意工坊"
-                    :aria-label="`打开 ${record.name} 的 Steam 创意工坊`"
-                  >
-                    <template #icon><link-outlined /></template>
-                  </a-button>
-                  <a-button
-                    v-if="record.size !== 'unknown'"
-                    size="small"
-                    type="text"
-                    @click="openRenameModal(record.name)"
-                    :disabled="removing"
-                    class="!flex !items-center !justify-center"
-                    title="重命名"
-                    :aria-label="`重命名 ${record.name}`"
-                  >
-                    <template #icon><edit-outlined /></template>
-                  </a-button>
-                  <a-button
-                    v-if="record.size !== 'unknown'"
-                    size="small"
-                    type="text"
-                    :loading="trimmingMaps[record.name]"
-                    :disabled="trimmingMaps[record.name] || removing"
-                    @click="trimMap(record.name)"
-                    class="!flex !items-center !justify-center"
-                    title="精简"
-                    :aria-label="`精简 ${record.name}`"
-                  >
-                    <template #icon><compress-outlined /></template>
-                  </a-button>
-                  <a-button
-                    v-if="isAdmin"
-                    size="small"
-                    type="text"
-                    :loading="lockingMaps[record.name]"
-                    :disabled="removing || lockingMaps[record.name] || record.missing || Boolean(loadError)"
-                    @click="toggleMapLock(record.name)"
-                    class="!flex !items-center !justify-center"
-                    :title="record.locked ? '解锁地图' : '锁定地图，删除和自动清理时保留'"
-                    :aria-label="`${record.locked ? '解锁' : '锁定'} ${record.name}`"
-                  >
-                    <template #icon><UnlockOutlined v-if="record.locked" /><LockOutlined v-else /></template>
-                  </a-button>
-                  <a-button
-                    size="small"
-                    danger
-                    type="text"
-                    @click="deleteMap(record.name)"
-                    :disabled="record.locked || removing || lockingMaps[record.name] || Boolean(loadError)"
-                    class="!flex !items-center !justify-center"
-                    :title="record.locked ? '地图已锁定，请先解锁' : '删除'"
-                    :aria-label="`删除 ${record.name}`"
-                  >
-                    <template #icon><delete-outlined /></template>
-                  </a-button>
-                </a-space>
-              </template>
-            </template>
-          </a-table>
+            </MapLibraryGroup>
+          </div>
           <div v-if="mapCount" class="map-pagination">
             <span>共 {{ mapCount }} 条</span>
             <a-pagination
@@ -869,115 +901,150 @@
           />
         </a-modal>
 
-        <a-modal
-          v-model:open="detailVisible"
-          :title="detailModalTitle"
-          :footer="null"
-          width="820px"
-          wrap-class-name="map-detail-modal"
-        >
-          <div v-if="detailLoading" class="py-10 text-center text-gray-400">加载中...</div>
-          <div v-else class="space-y-5">
-            <MapWorkshopInfo
-              detailed
-              :name="detailMapName"
-              :title="detailCampaignTitle || getMapSummaryTitle(detailMapName)"
-              :workshop="detailWorkshop"
-              :size="maps.find((map) => map.name === detailMapName)?.size"
-              :chapter-count="detailCampaigns.reduce((count, campaign) => count + (campaign.Chapters?.length || 0), 0)"
-              :preview-failed="isPreviewFailed(detailWorkshop)"
-              @image-error="markPreviewFailed"
-            />
-            <section v-if="detailPackages.length" class="space-y-2">
-              <h3 class="font-semibold">依赖关系</h3>
-              <ul class="space-y-1">
-                <li v-for="item in detailPackages" :key="item.name">
-                  <button type="button" class="text-left text-blue-600 hover:underline dark:text-blue-400" @click="openMapDetail(item.name)">
-                    {{ item.title }} <span v-if="item.title !== item.name" class="text-xs text-gray-500">{{ item.name }}</span>
-                  </button>
-                </li>
-              </ul>
-            </section>
+        <a-drawer v-model:open="detailVisible" placement="right" width="min(640px, 100vw)" destroy-on-close
+          root-class-name="map-detail-drawer" :body-style="{ padding: '0 20px 20px' }">
+          <template #title>
+            <div class="library-heading">{{ detailDrawerTitle }}</div>
+            <div v-if="detailByline" class="library-byline">{{ detailByline }}</div>
+          </template>
+          <template #extra>
+            <a-button v-if="isAdmin && detailRow?.workshop_id" type="text" class="refresh-workshop" aria-label="刷新工坊数据" title="刷新工坊数据" :loading="libraryBusy" @click="refreshWorkshop">
+              <template #icon><ReloadOutlined /></template><span class="refresh-label">刷新工坊数据</span>
+            </a-button>
+          </template>
+          <template v-if="getWorkshopSteamURL(detailWorkshop)" #footer>
+            <div class="library-footer">
+              <span>{{ detailFile && fileSize(detailFile) }}</span>
+              <a-button :href="getWorkshopSteamURL(detailWorkshop)" target="_blank" rel="noopener noreferrer"><template #icon><ExportOutlined /></template>Steam 订阅</a-button>
+            </div>
+          </template>
+          <div v-if="detailLoading" class="py-10 text-center"><a-spin /></div>
+          <div v-else class="detail-body space-y-3">
             <a-alert v-if="detailError" type="warning" show-icon :message="detailError" />
             <a-alert v-if="!detailProgressAvailable" type="warning" show-icon message="游玩记录暂不可用" />
-            <section v-for="progress in detailProgress" :key="progress.first_map" class="space-y-2">
-              <h3 class="font-semibold">{{ progress.title }} · 游玩历史</h3>
-              <p v-if="progress.last_completed_at">最近通关 {{ formatMapTime(progress.last_completed_at) }}</p>
-              <a-collapse>
-                <a-collapse-panel v-for="run in [...(progress.runs ?? [])].reverse()" :key="run.id">
-                  <template #header>
-                    <span class="mr-2">{{ formatMapTime(run.events[0]?.at) }}</span>
-                    <a-tag :color="playStatusColors[run.status]">{{ playStatusLabels[run.status] || run.status }}</a-tag>
+            <a-tabs v-model:activeKey="detailTab" class="detail-nav">
+              <a-tab-pane key="about" :tab="detailWorkshop ? 'Steam 工坊' : '地图概览'">
+                <MapWorkshopInfo
+                  :key="galleryRevision"
+                  detailed
+                  :name="detailMapName"
+                  :title="detailCampaignTitle || getMapSummaryTitle(detailMapName)"
+                  :workshop="detailWorkshop"
+                  :size="detailFile && fileSize(detailFile)"
+                  :preview-failed="isPreviewFailed(detailWorkshop)"
+                  @image-error="markPreviewFailed"
+                />
+              </a-tab-pane>
+              <a-tab-pane key="chapters" tab="战役章节" class="space-y-4">
+                <a-empty v-if="!detailCampaigns.length" description="未解析到战役章节" />
+
+                <div
+                  v-for="campaign in detailCampaigns"
+                  :key="`${campaign.VpkName || detailMapName}-${campaign.Title}`"
+                  class="overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-slate-700 dark:bg-slate-900/40"
+                >
+                  <div
+                    v-if="detailCampaigns.length > 1"
+                    class="border-b border-gray-100 bg-gray-50/70 px-4 py-3 dark:border-slate-700 dark:bg-slate-800/40"
+                  >
+                    <div class="break-words text-base font-semibold text-gray-900 dark:text-gray-100">
+                      {{ campaign.Title || '未命名战役' }}
+                    </div>
+                    <div class="mt-1 break-all text-xs text-gray-500 dark:text-gray-400">
+                      {{ campaign.VpkName || detailMapName }}
+                    </div>
+                  </div>
+
+                  <a-table
+                    class="map-detail-chapter-table"
+                    :columns="mapDetailChapterColumns"
+                    :data-source="campaign.Chapters || []"
+                    :pagination="false"
+                    :row-key="(chapter) => chapter.Code || chapter.Title"
+                    size="small"
+                    table-layout="fixed"
+                    :scroll="{ x: 580 }"
+                  >
+                    <template #bodyCell="{ column, record }">
+                      <template v-if="column.key === 'title'">
+                        <span class="block break-all pr-3" :title="record.Title || '-'">
+                          {{ record.Title || '-' }}
+                        </span>
+                      </template>
+                      <template v-else-if="column.key === 'code'">
+                        <code
+                          class="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-700 dark:bg-slate-800 dark:text-gray-200"
+                          >{{ record.Code || '-' }}</code
+                        >
+                      </template>
+                      <template v-else-if="column.key === 'modes'">
+                        <div v-if="record.Modes?.length" class="flex min-w-[260px] flex-wrap gap-1">
+                          <a-tag
+                            v-for="mode in record.Modes"
+                            :key="mode"
+                            color="default"
+                            class="mr-0 map-detail-mode-tag"
+                          >
+                            {{ mode }}
+                          </a-tag>
+                        </div>
+                        <span v-else class="text-gray-400">-</span>
+                      </template>
+                    </template>
+                  </a-table>
+                </div>
+              </a-tab-pane>
+              <a-tab-pane key="history" tab="游玩记录" class="space-y-4">
+                <a-alert v-if="historyError" type="warning" show-icon :message="historyError" />
+                <MapPlayRecord v-if="detailLive && !detailProgress.some(row => row.first_map.toLowerCase() === detailLive?.firstMap)"
+                  :live-index="detailLive.index" :total="detailLive.total" />
+                <a-empty v-if="!detailProgress.length && detailProgressAvailable && !detailError" description="暂无游玩记录" />
+                <section v-for="progress in detailProgress" :key="progress.first_map" class="space-y-2">
+                  <h3 class="font-semibold">{{ progress.title }} · 游玩历史</h3>
+                  <MapPlayRecord :progress="progress"
+                    :live-index="detailLive?.firstMap === progress.first_map.toLowerCase() ? detailLive?.index : undefined"
+                    :total="detailLive?.firstMap === progress.first_map.toLowerCase() ? detailLive?.total : undefined" />
+                  <p v-if="progress.last_completed_at">最近通关 {{ formatMapTime(progress.last_completed_at) }}</p>
+                  <a-collapse v-if="progress.runs?.length">
+                    <a-collapse-panel v-for="run in [...(progress.runs ?? [])].reverse()" :key="run.id">
+                      <template #header>
+                        <span class="mr-2">{{ formatMapTime(run.events[0]?.at) }}</span>
+                        <a-tag :color="playStatusColors[run.status]">{{ playStatusLabels[run.status] || run.status }}</a-tag>
+                      </template>
+                      <ul class="space-y-1">
+                        <li v-for="(event, index) in run.events" :key="index">
+                          {{ formatMapTime(event.at) }} · {{ event.chapter }} · {{ playEventLabels[event.kind] || event.kind }}
+                          <span v-if="event.reason && playReasonLabels[event.reason]"> · {{ playReasonLabels[event.reason] }}</span>
+                        </li>
+                      </ul>
+                    </a-collapse-panel>
+                  </a-collapse>
+                </section>
+              </a-tab-pane>
+              <a-tab-pane key="files" tab="文件与依赖" class="space-y-4">
+                <dl class="library-files">
+                  <div><dt>VPK 文件</dt><dd>{{ detailMapName }}</dd></div>
+                  <div><dt>最近下载</dt><dd>{{ formatMapTime(mapSummaries[detailMapName]?.downloaded_at || detailWorkshop?.downloaded_at) }}</dd></div>
+                  <template v-if="detailFile">
+                    <div><dt>导入时间</dt><dd>{{ formatMapUploadTime(detailFile.uploaded_at).replace(/^导入\s*/, '') }}</dd></div>
+                    <div><dt>文件大小</dt><dd>{{ fileSize(detailFile) }}</dd></div>
+                    <div><dt>锁定状态</dt><dd>{{ detailFile.locked ? '已锁定' : '未锁定' }}</dd></div>
                   </template>
+                </dl>
+                <section v-if="detailPackages.length" class="space-y-2">
+                  <h3 class="font-semibold">{{ detailRow?.library.role === 'dependency' ? '所属主图' : '关联分卷' }}</h3>
                   <ul class="space-y-1">
-                    <li v-for="(event, index) in run.events" :key="index">
-                      {{ formatMapTime(event.at) }} · {{ event.chapter }} · {{ playEventLabels[event.kind] || event.kind }}
-                      <span v-if="event.reason && playReasonLabels[event.reason]"> · {{ playReasonLabels[event.reason] }}</span>
+                    <li v-for="item in detailPackages" :key="item.name">
+                      <button type="button" class="library-relation" @click="openMapDetail(item.name)">
+                        <span>{{ item.title }}<small v-if="item.title !== item.name">{{ item.name }}</small></span><RightOutlined />
+                      </button>
                     </li>
                   </ul>
-                </a-collapse-panel>
-              </a-collapse>
-            </section>
-            <a-empty v-if="!detailCampaigns.length" description="未解析到战役章节" />
-
-            <div
-              v-for="campaign in detailCampaigns"
-              :key="`${campaign.VpkName || detailMapName}-${campaign.Title}`"
-              class="overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-slate-700 dark:bg-slate-900/40"
-            >
-              <div
-                v-if="detailCampaigns.length > 1"
-                class="border-b border-gray-100 bg-gray-50/70 px-4 py-3 dark:border-slate-700 dark:bg-slate-800/40"
-              >
-                <div class="break-words text-base font-semibold text-gray-900 dark:text-gray-100">
-                  {{ campaign.Title || '未命名战役' }}
-                </div>
-                <div class="mt-1 break-all text-xs text-gray-500 dark:text-gray-400">
-                  {{ campaign.VpkName || detailMapName }}
-                </div>
-              </div>
-
-              <a-table
-                class="map-detail-chapter-table"
-                :columns="mapDetailChapterColumns"
-                :data-source="campaign.Chapters || []"
-                :pagination="false"
-                :row-key="(chapter) => chapter.Code || chapter.Title"
-                size="small"
-                table-layout="fixed"
-                :scroll="{ x: 690 }"
-              >
-                <template #bodyCell="{ column, record }">
-                  <template v-if="column.key === 'title'">
-                    <span class="block truncate pr-3" :title="record.Title || '-'">
-                      {{ record.Title || '-' }}
-                    </span>
-                  </template>
-                  <template v-else-if="column.key === 'code'">
-                    <code
-                      class="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-700 dark:bg-slate-800 dark:text-gray-200"
-                      >{{ record.Code || '-' }}</code
-                    >
-                  </template>
-                  <template v-else-if="column.key === 'modes'">
-                    <div v-if="record.Modes?.length" class="flex min-w-[260px] flex-wrap gap-1">
-                      <a-tag
-                        v-for="mode in record.Modes"
-                        :key="mode"
-                        color="default"
-                        class="mr-0 map-detail-mode-tag"
-                      >
-                        {{ mode }}
-                      </a-tag>
-                    </div>
-                    <span v-else class="text-gray-400">-</span>
-                  </template>
-                </template>
-              </a-table>
-            </div>
+                </section>
+              </a-tab-pane>
+            </a-tabs>
           </div>
-        </a-modal>
-
+        </a-drawer>
         <MapGlobalScriptsModal
           v-model:open="globalScriptsVisible"
           :map-name="globalScriptsMapName"
@@ -1006,154 +1073,86 @@
 
 <style scoped>
   .maps-page {
-    width: 100%;
-    max-width: 1180px;
-    margin-inline: auto;
-  }
-
-  .maps-list {
-    container-type: inline-size;
-  }
-
-  .map-catalog-table {
-    --map-cover-width: 64px;
-    --map-cover-height: 44px;
-    --map-cell-padding: 10px;
-    --map-row-text-size: 12px;
-    --map-title-size: 14px;
-    --map-group-border: #aec4e3;
-    --map-group-leading-border: #769dd1;
-    --map-group-leading-tint: rgb(22 108 235 / 15%);
-    --map-group-member-tint: rgb(26 114 238 / 6%);
-    --map-group-leading-text: #183d73;
-    --map-group-shadow: rgb(58 107 179 / 12%);
-  }
-
-  @container (min-width: 74rem) {
-    .map-catalog-table {
-      --map-cover-width: clamp(76px, 6cqi, 100px);
-      --map-cover-height: clamp(51px, 4cqi, 66px);
-      --map-cell-padding: clamp(12px, 1cqi, 18px);
-      --map-row-text-size: 14px;
-      --map-title-size: 16px;
-    }
-  }
-
-  .map-catalog-table :deep(.ant-table) {
-    overflow: hidden;
-    border: 1px solid var(--ant-color-border-secondary, #dce2ea);
-    border-radius: 8px;
-  }
-
-  :global(.dark .map-catalog-table) {
-    --map-group-border: #365682;
-    --map-group-leading-border: #628bc6;
-    --map-group-leading-tint: rgb(69 135 245 / 23%);
-    --map-group-member-tint: rgb(69 135 245 / 10%);
-    --map-group-leading-text: #c7ddff;
-    --map-group-shadow: rgb(0 0 0 / 22%);
-  }
-  :global(.dark .map-catalog-table .ant-table) { border-color: #334155; }
-
-  .map-catalog-table :deep(.ant-table-thead > tr > th) {
-    font-size: var(--map-row-text-size);
-    white-space: nowrap;
-  }
-
-  .map-catalog-table :deep(.ant-table-thead > tr > th),
-  .map-catalog-table :deep(.ant-table-tbody > tr > td) {
-    padding: var(--map-cell-padding);
-  }
-
-  .map-catalog-table :deep(.ant-table-tbody > tr:last-child > td) {
-    border-bottom: 0;
-  }
-
-  .map-catalog-table :deep(.ant-table-tbody > .package-group > td) {
-    --map-group-row-tint: var(--map-group-member-tint);
-    background-image: linear-gradient(var(--map-group-row-tint), var(--map-group-row-tint));
-    box-shadow:
-      inset var(--map-group-left, 0px) 0 var(--map-group-border),
-      inset var(--map-group-right, 0px) 0 var(--map-group-border),
-      inset 0 var(--map-group-top, 0px) var(--map-group-leading-border),
-      inset 0 var(--map-group-bottom, 0px) var(--map-group-border),
-      inset 5px 0 8px -5px var(--map-group-shadow-left, transparent),
-      inset -5px 0 8px -5px var(--map-group-shadow-right, transparent),
-      inset 0 5px 8px -5px var(--map-group-shadow-top, transparent),
-      inset 0 -5px 8px -5px var(--map-group-shadow-bottom, transparent);
-  }
-  .map-catalog-table :deep(.ant-table-tbody > .package-group > td:first-child) { --map-group-left: 1px; --map-group-shadow-left: var(--map-group-shadow); }
-  .map-catalog-table :deep(.ant-table-tbody > .package-group > td:last-child) { --map-group-right: -1px; --map-group-shadow-right: var(--map-group-shadow); }
-  .map-catalog-table :deep(.ant-table-tbody > .package-group-start > td) {
-    --map-group-top: 1px;
-    --map-group-row-tint: var(--map-group-leading-tint);
-    --map-group-shadow-top: var(--map-group-shadow);
-  }
-  .map-catalog-table :deep(.ant-table-tbody > .package-group-start .map-copy strong) { color: var(--map-group-leading-text); }
-  .map-catalog-table :deep(.ant-table-tbody > .package-group-end > td) { --map-group-bottom: -1px; --map-group-shadow-bottom: var(--map-group-shadow); }
-
-  .map-pagination {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 10px;
-    padding: 12px;
-    font-size: 13px;
-  }
-
-  .map-warnings {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-    margin-top: 6px;
-    padding-inline-start: calc(var(--map-cover-width) + 12px);
-    font-size: 12px;
-  }
-
-  .map-progress,
-  .map-timestamp {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 3px;
-    min-width: 0;
-    font-size: var(--map-row-text-size);
-  }
-
-  .map-progress + .map-progress { margin-top: 6px; }
-  .map-progress :deep(.ant-tag) { margin: 0; }
-  .map-timestamp { white-space: nowrap; }
-  .map-size { white-space: nowrap; font-size: var(--map-row-text-size); }
-  .map-timestamp > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-  .map-secondary { color: var(--ant-color-text-secondary, #6b7280); }
-  :global(.dark .map-catalog-table .map-secondary) { color: #94a3b8; }
-
-  :deep(.map-catalog-actions) { justify-content: flex-end; }
-  :deep(.map-catalog-actions .ant-btn) {
-    width: 30px; height: 32px; padding: 0;
-    display: inline-flex; align-items: center; justify-content: center;
-  }
-
-  .maps-list > * {
+    --map-muted: #657285; --map-light: #f5f7fa; --map-line: #e4e9ef; --map-blue: #1765d9;
+    --map-pale: #edf5ff; --map-amber: #a76417; --map-selected: #e9f2ff;
     min-width: 0;
   }
-
-  .maps-toolbar :deep(.ant-btn) {
-    min-height: 2.5rem;
-    height: auto;
-    max-width: 100%;
+  :global(.dark .maps-page) {
+    --map-muted: #a1adbc; --map-light: #1c2636; --map-line: #343f51; --map-blue: #86b8ff;
+    --map-pale: #243b54; --map-amber: #f5b765; --map-selected: #1d3850;
   }
-
-  .maps-toolbar :deep(.ant-input-affix-wrapper) {
-    min-height: 2.5rem;
+  .map-nav > :deep(.ant-tabs-nav) { margin-bottom: 22px; }
+  .map-nav > :deep(.ant-tabs-nav .ant-tabs-tab) { font-size: 15px; color: var(--map-muted); padding: 15px 0 14px; }
+  .map-nav > :deep(.ant-tabs-nav .ant-tabs-tab-active) { font-weight: 600; }
+  .maps-list { container-type: inline-size; grid-template-columns: minmax(0, 1fr); gap: 13px; }
+  .maps-list > *, .library-rows > * { min-width: 0; }
+  .maps-toolbar, .toolbar-actions, .library-summary, .counts, .bulk, .map-pagination {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
   }
-
-  .maps-toolbar :deep(.ant-btn-group) {
-    flex-shrink: 0;
+  .maps-toolbar .map-search { width: clamp(240px, 32%, 390px); height: 38px; }
+  .map-search :deep(.ant-input-prefix) { color: var(--map-muted); margin-right: 9px; }
+  .state-filter { width: 110px; }
+  .state-filter :deep(.ant-select-selector) { min-height: 38px; align-items: center; }
+  .toolbar-actions { margin-left: auto; }
+  .toolbar-actions :deep(.ant-btn) { min-height: 38px; display: inline-flex; align-items: center; justify-content: center; }
+  .library-summary { justify-content: space-between; flex-wrap: nowrap; }
+  .library-summary, .map-pagination { font-size: 13px; color: var(--map-muted); }
+  .counts { gap: 6px 15px; }
+  .library-summary button { cursor: pointer; white-space: nowrap; }
+  .library-summary button:hover { color: var(--map-blue); }
+  .bulk { background: var(--map-pale); color: var(--map-blue); border-radius: 6px; font-size: 13px; padding: 10px 14px; }
+  .bulk > span { margin-right: auto; }
+  .library-rows { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+  .map-pagination { justify-content: flex-end; padding-block: 12px; }
+  .map-warnings { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: 12px; }
+  .map-warnings:not(:empty) { margin-top: 5px; }
+  @container (max-width: 900px) {
+    .maps-toolbar .map-search { flex: 1; min-width: 160px; }
+    .toolbar-actions { gap: 7px; }
+    .toolbar-actions :deep(.ant-btn) { padding-inline: 9px; font-size: 13px; }
   }
-
+  @container (max-width: 700px) {
+    .toolbar-actions { width: 100%; margin: 0; }
+    .toolbar-actions :deep(.ant-btn-group) { margin-left: auto; }
+    .library-summary, .counts { font-size: 12px; gap: 5px 9px; }
+    .total-size { display: none; }
+    .map-pagination { justify-content: center; }
+    .toolbar-actions :deep(.ant-btn) { padding-inline: 5px; }
+  }
+  @container (max-width: 370px) {
+    .toolbar-actions { justify-content: space-between; gap: 4px; }
+    .toolbar-actions :deep(.ant-btn) { font-size: 12px; padding-inline: 4px; }
+    .toolbar-actions :deep(.ant-btn > .anticon + span) { margin-left: 4px; }
+    .toolbar-actions :deep(.ant-btn-icon-only) { width: 28px; }
+    .toolbar-actions :deep(.ant-btn-group) { margin-left: 0; }
+    .toolbar-actions > .ant-btn:first-child :deep(span:not(.anticon)) { display: none; }
+    .toolbar-actions > .ant-btn:first-child { width: 30px; }
+  }
+  @media (max-width: 640px) {
+    .map-nav > :deep(.ant-tabs-nav) { margin-bottom: 14px; }
+    .map-nav > :deep(.ant-tabs-nav .ant-tabs-tab), .detail-nav :deep(.ant-tabs-tab) { font-size: 13px; }
+    .map-nav > :deep(.ant-tabs-nav .ant-tabs-tab + .ant-tabs-tab), .detail-nav :deep(.ant-tabs-tab + .ant-tabs-tab) { margin-left: 14px; }
+    :global(.map-detail-drawer .ant-drawer-body) { padding: 12px 14px; }
+  }
+  .detail-body, :global(.map-detail-drawer .ant-drawer-title) { overflow-wrap: anywhere; }
+  .library-heading { font-size: 18px; line-height: 1.4; font-weight: 600; overflow-wrap: anywhere; }
+  .library-byline, .library-footer, .library-files dt, .library-relation small { color: var(--ant-color-text-secondary, #758399); font-weight: 400; font-size: 13px; }
+  .library-byline { margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .library-footer, .library-files > div, .library-relation { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+  .library-footer { padding: 4px 0; }
+  .library-files > div { padding: 12px 0; border-bottom: 1px solid rgba(148,163,184,.22); }
+  .library-files dt { flex: none; }
+  .library-files dd { margin: 0; text-align: right; }
+  .library-relation { width: 100%; text-align: left; padding: 10px 12px; border-radius: 6px; color: #2678e7; background: rgba(34,115,235,.055); }
+  .library-relation:hover { background: rgba(34,115,235,.11); }
+  .library-relation small { display: block; margin-top: 3px; }
+  .detail-nav :deep(.ant-tabs-nav-list) { width: 100%; justify-content: space-between; }
+  .detail-nav :deep(.ant-tabs-tab + .ant-tabs-tab) { margin-left: 8px; }
+  @media (max-width: 520px) {
+    .refresh-label { display: none; }
+    .refresh-workshop { padding-inline: 8px; }
+    .library-heading { font-size: 16px; }
+  }
   .map-load-alert :deep(.ant-alert-content) {
     min-width: 0;
     overflow-wrap: anywhere;
@@ -1169,7 +1168,6 @@
   }
 
   @media (max-width: 639px) {
-    .map-warnings { padding-inline-start: 64px; }
 
     .map-load-alert {
       flex-wrap: wrap;
@@ -1190,10 +1188,6 @@
     .map-load-alert :deep(.ant-alert-action .ant-btn) {
       width: 100%;
     }
-  }
-
-  @media (pointer: coarse) {
-    :deep(.map-catalog-actions .ant-btn) { min-height: 44px; }
   }
 
   :deep(.clickable-risk-tag) {
@@ -1263,15 +1257,6 @@
   :global(.dark .map-inspection-secondary),
   :global(.dark .map-inspection-empty) {
     color: #94a3b8;
-  }
-
-  :global(.map-detail-modal .ant-modal-body) {
-    padding-top: 14px;
-  }
-
-  :global(.dark .map-detail-modal) {
-    --ant-color-split: #334155;
-    --ant-color-border-secondary: #334155;
   }
 
   @media (max-width: 640px) {

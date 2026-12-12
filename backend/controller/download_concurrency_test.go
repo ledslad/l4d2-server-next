@@ -103,6 +103,42 @@ func TestDownloaderConcurrentTaskListAccess(t *testing.T) {
 	}
 }
 
+func TestDownloadStrongResume(t *testing.T) {
+	setupDownloadConfigControllerTest(t)
+	if err := logic.SetVPKTrimEnable(false); err != nil {
+		t.Fatal(err)
+	}
+	_, addons := setupRemoveTestPaths(t)
+	data := []byte{0x34, 0x12, 0xaa, 0x55, 1, 0, 0, 0, 1, 0, 0, 0, 0}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"one"`)
+		if calls.Add(1) == 1 {
+			w.Header().Set("Content-Length", "13")
+			w.Write(data[:4])
+			return
+		}
+		if r.Header.Get("Range") != "bytes=4-" || r.Header.Get("If-Range") != `"one"` {
+			t.Error("missing validated resume")
+		}
+		w.Header().Set("Content-Range", "bytes 4-12/13")
+		w.WriteHeader(206)
+		w.Write(data[4:])
+	}))
+	defer srv.Close()
+	task := newDownloadTask(srv.URL, "resume.vpk", "", nil, make(chan struct{}, 1))
+	defer task.Cancel()
+	select {
+	case <-task.done:
+	case <-time.After(9 * time.Second):
+		t.Fatal("timeout")
+	}
+	got, err := os.ReadFile(filepath.Join(addons, "resume.vpk"))
+	if err != nil || !bytes.Equal(data, got) || calls.Load() != 2 {
+		t.Fatalf("%v %v %s", err, got, task.GetMessage())
+	}
+}
+
 func TestDownloadTaskRetriesInterruptedTransferFromBeginning(t *testing.T) {
 	setupDownloadConfigControllerTest(t)
 	if err := logic.SetVPKTrimEnable(false); err != nil {

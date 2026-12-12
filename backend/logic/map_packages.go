@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"l4d2-manager-next/consts"
+	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -43,6 +46,55 @@ type MapPackageRelations struct {
 type cachedWorkshopDependencies struct {
 	ids     []string
 	expires time.Time
+	stale   bool
+}
+
+type dependencyRecord struct {
+	ID       string    `json:"workshop_id"`
+	Required []string  `json:"required"`
+	Verified time.Time `json:"verified"`
+}
+
+func dependencyPath(id string) string {
+	return filepath.Join(consts.ManagerDataPath, "map-dependencies", id+".json")
+}
+
+func saveDependencyRecord(r dependencyRecord) error {
+	if !isValidWorkshopID(r.ID) {
+		return fmt.Errorf("invalid workshop ID")
+	}
+	path := dependencyPath(r.ID)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(path, data, 0600)
+}
+
+func loadDependencyRecord(id string) (cachedWorkshopDependencies, bool) {
+	if !isValidWorkshopID(id) {
+		return cachedWorkshopDependencies{}, false
+	}
+	raw, err := os.ReadFile(dependencyPath(id))
+	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Printf("读取地图依赖 %s: %v", id, err)
+		}
+		return cachedWorkshopDependencies{}, false
+	}
+	var r dependencyRecord
+	if json.Unmarshal(raw, &r) != nil || r.ID != id || r.Verified.IsZero() || r.Verified.After(time.Now()) || r.Required == nil {
+		return cachedWorkshopDependencies{}, false
+	}
+	for _, v := range r.Required {
+		if !isValidWorkshopID(v) || v == id {
+			return cachedWorkshopDependencies{}, false
+		}
+	}
+	return cachedWorkshopDependencies{ids: r.Required, expires: r.Verified.Add(6 * time.Hour)}, true
 }
 
 func GetMapPackageRelations(ctx context.Context) (map[string]MapPackageRelations, error) {
@@ -68,7 +120,7 @@ func GetMapPackageRelations(ctx context.Context) (map[string]MapPackageRelations
 		ids[summary.Workshop.WorkshopID] = true
 	}
 	required := make(map[string][]string)
-	if len(ids) > 1 {
+	if len(ids) > 0 {
 		lookupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		jobs := make(chan string, len(ids))
@@ -95,31 +147,58 @@ func GetMapPackageRelations(ctx context.Context) (map[string]MapPackageRelations
 	return classifyMapPackages(summaries, required), nil
 }
 
+// A newly installed version may have different Required Items. Keep the last
+// successful record for display until a refresh succeeds.
+func RefreshInstalledDependencies(id string) {
+	if !isValidWorkshopID(id) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	lookupDependencies(ctx, id, true)
+}
+
 func lookupWorkshopDependencies(ctx context.Context, id string) []string {
+	return lookupDependencies(ctx, id, false)
+}
+
+func lookupDependencies(ctx context.Context, id string, refresh bool) []string {
+	if _, ok := workshopDependencyCache.Load(id); !ok {
+		if prior, found := loadDependencyRecord(id); found {
+			workshopDependencyCache.LoadOrStore(id, prior)
+		}
+	}
 	if entry, ok := workshopDependencyCache.Load(id); ok {
 		cached := entry.(cachedWorkshopDependencies)
-		if time.Now().Before(cached.expires) {
+		if !refresh && time.Now().Before(cached.expires) {
 			return cached.ids
+		}
+		if refresh {
+			cached.stale = true
+			cached.expires = time.Now().Add(15 * time.Second)
+			workshopDependencyCache.Store(id, cached)
 		}
 	}
 	select {
 	case workshopDependencySlots <- struct{}{}:
 		defer func() { <-workshopDependencySlots }()
 	case <-ctx.Done():
+		if old, ok := workshopDependencyCache.Load(id); ok {
+			return old.(cachedWorkshopDependencies).ids
+		}
 		return nil
 	}
 	ids, err := fetchWorkshopDependencies(ctx, workshopDependencyEndpoint, id)
-	if ctx.Err() != nil {
-		return nil
-	}
 	ttl := 6 * time.Hour
 	if err != nil {
 		ttl = 2 * time.Minute
 		if entry, ok := workshopDependencyCache.Load(id); ok {
 			ids = entry.(cachedWorkshopDependencies).ids
 		}
+	} else if writeErr := saveDependencyRecord(dependencyRecord{id, ids, time.Now()}); writeErr != nil {
+		log.Printf("保存地图依赖 %s: %v", id, writeErr)
 	}
-	workshopDependencyCache.Store(id, cachedWorkshopDependencies{ids: ids, expires: time.Now().Add(ttl)})
+	workshopDependencyCache.Store(id, cachedWorkshopDependencies{ids: ids, expires: time.Now().Add(ttl), stale: err != nil})
 	return ids
 }
 
@@ -151,8 +230,8 @@ func fetchWorkshopDependencies(ctx context.Context, endpoint, id string) ([]stri
 	if detail.ID != id || strings.TrimSpace(detail.Title) == "" {
 		return nil, fmt.Errorf("invalid Workshop detail for %s", id)
 	}
-	if detail.IsCollection {
-		return nil, nil
+	if detail.IsCollection || detail.RequiredItems == nil {
+		return nil, fmt.Errorf("missing required_items for %s", id)
 	}
 	ids := make([]string, 0, len(detail.RequiredItems))
 	for _, item := range detail.RequiredItems {

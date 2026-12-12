@@ -15,10 +15,8 @@ import (
 )
 
 const (
-	panelReleaseAPI    = "https://api.github.com/repos/LaoYutang/l4d2-server-next/releases/latest"
-	panelReleaseTagURL = "https://github.com/LaoYutang/l4d2-server-next/releases/tag/"
-	panelReleaseTTL    = 15 * time.Minute
-	panelReleaseRetry  = time.Minute
+	panelReleaseTTL   = 15 * time.Minute
+	panelReleaseRetry = time.Minute
 )
 
 type PanelRelease struct {
@@ -27,10 +25,11 @@ type PanelRelease struct {
 }
 
 type panelReleaseLookup struct {
-	done      chan struct{}
-	release   *PanelRelease
-	err       error
-	expiresAt time.Time
+	repository string
+	done       chan struct{}
+	release    *PanelRelease
+	err        error
+	expiresAt  time.Time
 }
 
 type panelReleaseChecker struct {
@@ -50,11 +49,15 @@ func (c *panelReleaseChecker) check(ctx context.Context, currentVersion string) 
 	if !semver.IsValid(current) {
 		return nil, nil
 	}
+	config, err := GetSiteConfig()
+	if err != nil || config.UpdateRepository == "" {
+		return nil, err
+	}
 
 	c.mu.Lock()
 	lookup := c.lookup
-	if lookup == nil || (!lookup.expiresAt.IsZero() && !time.Now().Before(lookup.expiresAt)) {
-		lookup = &panelReleaseLookup{done: make(chan struct{})}
+	if lookup == nil || lookup.repository != config.UpdateRepository || (!lookup.expiresAt.IsZero() && !time.Now().Before(lookup.expiresAt)) {
+		lookup = &panelReleaseLookup{repository: config.UpdateRepository, done: make(chan struct{})}
 		c.lookup = lookup
 		// The shared request can finish and populate the cache even if one caller leaves.
 		go c.refresh(lookup)
@@ -74,7 +77,7 @@ func (c *panelReleaseChecker) check(ctx context.Context, currentVersion string) 
 }
 
 func (c *panelReleaseChecker) refresh(lookup *panelReleaseLookup) {
-	release, err := c.fetch()
+	release, err := c.fetch(lookup.repository)
 	ttl := panelReleaseTTL
 	if err != nil {
 		ttl = panelReleaseRetry
@@ -88,8 +91,8 @@ func (c *panelReleaseChecker) refresh(lookup *panelReleaseLookup) {
 	c.mu.Unlock()
 }
 
-func (c *panelReleaseChecker) fetch() (*PanelRelease, error) {
-	req, err := http.NewRequest(http.MethodGet, panelReleaseAPI, nil)
+func (c *panelReleaseChecker) fetch(repository string) (*PanelRelease, error) {
+	req, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+repository+"/releases/latest", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -118,10 +121,17 @@ func (c *panelReleaseChecker) fetch() (*PanelRelease, error) {
 	}
 
 	tag := panelSemver(data.Tag)
-	if data.Draft || data.Prerelease || !semver.IsValid(tag) || semver.Prerelease(tag) != "" {
+	if data.Draft || data.Prerelease || !semver.IsValid(tag) {
 		return nil, nil
 	}
-	return &PanelRelease{Version: data.Tag, URL: panelReleaseTagURL + url.PathEscape(data.Tag)}, nil
+	// Community builds use a dated SemVer suffix even for formal GitHub releases.
+	if suffix := semver.Prerelease(tag); suffix != "" {
+		date, ok := strings.CutPrefix(suffix, "-community.")
+		if _, err := time.Parse("20060102", date); !ok || err != nil {
+			return nil, nil
+		}
+	}
+	return &PanelRelease{Version: data.Tag, URL: "https://github.com/" + repository + "/releases/tag/" + url.PathEscape(data.Tag)}, nil
 }
 
 func panelSemver(version string) string {

@@ -17,6 +17,7 @@
     type MapQueueItem,
     type MapQueueRunState,
     type MapQueueSnapshot,
+    type MapQueuePreview,
   } from '../services/api';
   import { buildMapCatalog, type MapCatalogCampaign } from '../utils/mapCatalog';
 
@@ -35,6 +36,28 @@
   const activeTab = ref('queue');
   const actionKey = ref('');
   let snapshotRequestId = 0;
+
+  const generationScope = ref<'all' | 'unfinished'>('all');
+  const generationOrder = ref<'name' | 'random'>('name');
+  const generationMode = ref<'append' | 'replace'>('append');
+  const generationPreview = ref<MapQueuePreview | null>(null);
+
+  const previewGeneration = async () => {
+    if (!actionsAvailable.value || revision.value === undefined) return;
+    actionKey.value = 'preview';
+    generationPreview.value = null;
+    try {
+      generationPreview.value = await api.previewMapQueue(generationScope.value, generationOrder.value, revision.value);
+    } catch (error) { message.error(normalizeError(error)); }
+    finally { actionKey.value = ''; }
+  };
+  const applyGeneration = async () => {
+    const preview = generationPreview.value;
+    if (!preview || !actionsAvailable.value) return;
+    const ok = await runAction('generate', () => api.applyGeneratedMapQueue(preview.token, generationMode.value, preview.revision));
+    if (ok) { generationPreview.value = null; activeTab.value = 'queue'; }
+  };
+  watch([generationScope, generationOrder], () => { generationPreview.value = null; });
 
   const allMaps = ref<MapCatalogCampaign[]>([]);
   const catalogLoading = ref(false);
@@ -332,6 +355,7 @@
         return;
       }
       activeTab.value = 'queue';
+      generationPreview.value = null;
       snapshot.value = null;
       snapshotError.value = '';
       stale.value = false;
@@ -550,6 +574,39 @@
                 <a-empty v-else description="暂无待执行地图" />
               </section>
             </div>
+          </a-tab-pane>
+
+          <a-tab-pane v-if="revision !== undefined" key="generate" tab="生成待办">
+            <p class="text-sm text-gray-500 dark:text-gray-400">从游戏服已识别的三方战役生成，自动排除当前战役。预览有效期 5 分钟。</p>
+            <div class="flex flex-wrap items-center gap-3 mb-4">
+              <a-select v-model:value="generationScope" aria-label="生成范围" class="min-w-40" :disabled="Boolean(actionKey)">
+                <a-select-option value="all">全部三方战役</a-select-option>
+                <a-select-option value="unfinished">尚未通关</a-select-option>
+              </a-select>
+              <a-select v-model:value="generationOrder" aria-label="生成顺序" class="min-w-32" :disabled="Boolean(actionKey)">
+                <a-select-option value="name">按名称排序</a-select-option>
+                <a-select-option value="random">随机排序</a-select-option>
+              </a-select>
+              <a-button type="primary" :disabled="!actionsAvailable" :loading="actionKey === 'preview'" @click="previewGeneration">生成预览</a-button>
+            </div>
+            <template v-if="generationPreview">
+              <div class="mb-3 flex flex-wrap items-center gap-3">
+                <strong>预览 {{ generationPreview.items.length }} 张战役</strong>
+                <a-radio-group v-model:value="generationMode" :disabled="Boolean(actionKey)">
+                  <a-radio-button value="append">追加并去重</a-radio-button>
+                  <a-radio-button value="replace">替换待办</a-radio-button>
+                </a-radio-group>
+              </div>
+              <div class="pending-list custom-scrollbar mb-4 space-y-2">
+                <div v-for="(item, index) in generationPreview.items" :key="item.map" class="queue-card border-gray-200 dark:border-gray-700">
+                  <span class="queue-index">{{ index + 1 }}</span>
+                  <span>{{ item.mission_name || item.map }} <span class="text-xs text-gray-500">{{ item.map }}</span></span>
+                </div>
+                <a-empty v-if="!generationPreview.items.length" description="没有符合条件的待办战役" />
+              </div>
+              <p class="text-xs text-gray-500">{{ generationMode === 'replace' ? '应用后替换全部待执行项。' : '应用后追加到队尾，已有战役保留原顺序。' }}当前战役和游玩记录均保留，应用后可手动启动队列。</p>
+              <a-button type="primary" :disabled="!actionsAvailable || !generationPreview.items.length" :loading="actionKey === 'generate'" @click="applyGeneration">应用到待办队列</a-button>
+            </template>
           </a-tab-pane>
 
           <a-tab-pane key="add" tab="添加地图" :disabled="!snapshot?.installed">

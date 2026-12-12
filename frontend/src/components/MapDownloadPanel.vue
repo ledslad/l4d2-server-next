@@ -5,6 +5,7 @@
   import type { TablePaginationConfig } from 'ant-design-vue';
   import {
     CloseCircleOutlined,
+    DeleteOutlined,
     DownloadOutlined,
     ExclamationCircleOutlined,
     FileTextOutlined,
@@ -24,6 +25,7 @@
   import { copyToClipboard } from '../utils/clipboard';
   import SteamCDNSetting from './settings/SteamCDNSetting.vue';
   import MapImportRejectionDetails from './MapImportRejectionDetails.vue';
+  import './mapTaskPanels.css';
 
   const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true });
   const authStore = useAuthStore();
@@ -330,6 +332,12 @@
     3: { label: '失败', color: 'error' },
   } satisfies Record<DownloadTask['status'], { label: string; color: string }>;
 
+  const taskCounts = computed(() => {
+    const counts = { 0: 0, 1: 0, 2: 0, 3: 0 };
+    for (const task of downloadTasks.value) counts[task.status]++;
+    return counts;
+  });
+
   const parsedLinkColumns = [
     { title: '预览', key: 'preview', width: 84 },
     { title: '文件', key: 'info' },
@@ -421,51 +429,42 @@
 
 <template>
   <div>
-    <div class="space-y-4">
-      <!-- Add Task & Actions -->
-      <div class="flex flex-wrap justify-between items-center gap-2">
-        <div class="flex gap-2 flex-wrap">
-          <a-button
-            type="primary"
-            @click="addTaskVisible = true"
-            class="!flex !items-center !justify-center"
-          >
-            <template #icon><plus-outlined /></template>
-            添加任务
-          </a-button>
-          <a-button-group class="!flex">
-            <a-button
-              @click="openLinkParseModal"
-              class="!flex !items-center !justify-center"
-            >
-              <template #icon><search-outlined /></template>
-              解析链接
-            </a-button>
-            <a-button
-              v-if="isAdmin"
-              @click="openDownloadConfig"
-              class="!flex !items-center !justify-center"
-              title="下载设置"
-              aria-label="下载设置"
-            >
-              <template #icon><setting-outlined /></template>
-            </a-button>
-          </a-button-group>
-        </div>
-
+    <div class="map-task-panel download-panel">
+      <div class="task-toolbar mb-4">
+        <a-button type="primary" @click="addTaskVisible = true">
+          <template #icon><PlusOutlined /></template>
+          添加任务
+        </a-button>
+        <a-button @click="openLinkParseModal">
+          <template #icon><SearchOutlined /></template>
+          解析链接
+        </a-button>
         <a-button
-          v-if="downloadTasks.length > 0"
-          size="small"
-          danger
-          type="text"
-          @click="clearDownloadTasks"
-          class="!flex !items-center !justify-center"
+          v-if="isAdmin"
+          class="download-settings ml-auto"
+          @click="openDownloadConfig"
+          title="下载设置"
+          aria-label="下载设置"
         >
-          清空记录
+          <template #icon><SettingOutlined /></template>
+          <span>下载设置</span>
         </a-button>
       </div>
 
-      <a-alert v-if="tasksError" :message="tasksError" type="error" show-icon />
+      <a-alert v-if="tasksError" :message="tasksError" type="error" show-icon class="mb-3 wrap-anywhere" />
+
+      <div v-if="downloadTasks.length" class="download-summary mb-3">
+        <div class="task-summary">
+          <span><DownloadOutlined /> 全部 <b>{{ downloadTasks.length }}</b></span>
+          <span v-for="(status, key) in taskStatuses" :key="key">
+            {{ status.label }} <b :class="{ 'has-errors': status.color === 'error' && taskCounts[key] }">{{ taskCounts[key] }}</b>
+          </span>
+        </div>
+        <a-button size="small" danger type="text" @click="clearDownloadTasks">
+          <template #icon><DeleteOutlined /></template>
+          清空记录
+        </a-button>
+      </div>
 
       <div class="download-list">
         <a-table
@@ -474,12 +473,17 @@
           :dataSource="taskRows"
           :loading="tasksLoading"
           :pagination="taskPaginationConfig"
-          :locale="{ emptyText: '暂无下载任务' }"
           @change="handleTaskTableChange"
           row-key="id"
           size="small"
           table-layout="fixed"
         >
+          <template #emptyText>
+            <div v-if="!tasksLoading && !tasksError" class="task-empty">
+              <DownloadOutlined />
+              暂无下载任务
+            </div>
+          </template>
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'filename'">
               <div class="download-title line-clamp-2 wrap-anywhere font-semibold leading-5" :title="record.displayTitle">
@@ -487,20 +491,20 @@
               </div>
               <div
                 v-if="record.displayFile || record.formattedSize"
-                class="mt-1 flex min-w-0 items-center gap-2 text-xs text-gray-500 dark:text-gray-400"
+                class="task-meta"
               >
-                <span v-if="record.displayFile" class="truncate" :title="record.displayFile">
+                <span v-if="record.displayFile" class="wrap-anywhere" :title="record.displayFile">
                   {{ record.displayFile }}
                 </span>
                 <span v-if="record.formattedSize" class="shrink-0 tabular-nums">{{ record.formattedSize }}</span>
               </div>
-              <div v-if="record.status === 3" class="mt-1 truncate text-xs text-red-700 dark:text-red-300">
+              <div v-if="record.status === 3" class="mt-1 line-clamp-2 wrap-anywhere text-xs text-red-700 dark:text-red-300">
                 {{ record.import_rejection?.violations?.length ? '导入风险检查未通过' : record.message || '下载失败' }}
               </div>
             </template>
             <template v-else-if="column.key === 'status'">
               <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <a-tag class="mr-0" :color="record.displayStatus.color">{{ record.displayStatus.label }}</a-tag>
+                <a-tag class="!m-0" :bordered="false" :color="record.displayStatus.color">{{ record.displayStatus.label }}</a-tag>
                 <span v-if="record.status === 1" class="whitespace-nowrap text-xs tabular-nums text-gray-500 dark:text-gray-400">
                   {{ record.formattedSpeed || '0 B/s' }}
                 </span>
@@ -742,25 +746,37 @@
 </template>
 
 <style scoped>
-  .download-list {
-    container-type: inline-size;
-    --download-border: var(--color-gray-200);
+  .download-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
-  :global(.dark .download-list) {
-    --download-border: var(--color-gray-800);
+  .download-summary .task-summary .has-errors { color: var(--task-error); }
+  .download-summary .ant-btn { margin-left: auto; height: 30px; }
+
+  .download-table :deep(.ant-table-thead > tr > th) {
+    background: var(--task-soft);
+    color: var(--task-muted);
+    font-size: 13px;
+    font-weight: 500;
   }
 
   .download-table :deep(.ant-table-container) {
     overflow: hidden;
-    border: 1px solid var(--download-border);
+    border: 1px solid var(--task-line);
     border-radius: 8px;
   }
 
   .download-table :deep(.ant-table-small .ant-table-thead > tr > th.ant-table-cell),
   .download-table :deep(.ant-table-small .ant-table-tbody > tr > td.ant-table-cell) {
-    padding: 10px 14px;
+    padding: 12px 14px;
+    border-color: var(--task-line);
   }
+
+  .download-table :deep(.download-action-cell .ant-btn) { height: 32px; min-width: 30px; }
 
   .download-table :deep(.ant-table-tbody > tr:last-child > td) {
     border-bottom: 0;
@@ -774,7 +790,7 @@
     white-space: nowrap;
   }
 
-  @container (max-width: 680px) {
+  @container (max-width: 740px) {
     .download-table :deep(table),
     .download-table :deep(tbody) {
       display: block;
@@ -799,14 +815,14 @@
       align-items: center;
       column-gap: 8px;
       padding: 10px;
-      border-bottom: 1px solid var(--download-border);
+      border-bottom: 1px solid var(--task-line);
     }
 
     .download-table :deep(.ant-table-row:last-child) {
       border-bottom: 0;
     }
 
-    .download-table :deep(.ant-table-small .ant-table-tbody > .ant-table-row > td.ant-table-cell) {
+    .download-table :deep(.ant-table-small .ant-table-tbody > tr.ant-table-row > td.ant-table-cell) {
       display: block;
       min-width: 0;
       padding: 2px 0;
@@ -814,6 +830,7 @@
     }
 
     .download-table :deep(.download-file-cell) { grid-area: file; }
+    .download-table :deep(.ant-table-measure-row) { display: none; }
     .download-table :deep(.download-status-cell) {
       grid-area: status;
       max-width: 112px;
@@ -835,7 +852,19 @@
     }
   }
 
-  @container (max-width: 255px) {
+  @container (max-width: 480px) {
+    .download-settings { width: 38px; }
+    .download-settings > span:not(.anticon) { display: none; }
+    .download-summary .task-summary { gap: 4px 10px; }
+    .download-summary .task-summary > span:first-child { display: none; }
+  }
+
+  @container (max-width: 310px) {
+    .download-table :deep(.ant-table-row) {
+      grid-template-areas: 'file file' 'status status' 'time action';
+    }
+    .download-table :deep(.download-status-cell) { max-width: none; justify-self: stretch; }
+    .download-table :deep(.download-status-cell > :first-child) { justify-content: start; }
     .download-details-label {
       display: none;
     }

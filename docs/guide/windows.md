@@ -4,8 +4,8 @@ Windows 部署适合本机或 Windows 服务器上已有 L4D2 Dedicated Server �
 
 ## 下载与解压
 
-1. 打开 [Releases](https://github.com/LaoYutang/l4d2-server-next/releases)。
-2. 下载 `l4d2-manager-windows-amd64-vX.X.X.zip`。
+1. 打开[社区版 Releases](https://github.com/ledslad/l4d2-server-next/releases)。
+2. 下载 `l4d2-manager-windows-amd64-vX.X.X-community.YYYYMMDD.zip`。
 3. 解压到一个固定目录，建议路径只包含英文、数字和常见符号。
 
 ## 编辑启动脚本
@@ -19,7 +19,6 @@ set L4D2_GAME_PATH=D:\SteamCMD\steamapps\common\Left 4 Dead 2 Dedicated Server\l
 set L4D2_RCON_URL=127.0.0.1:27015
 set L4D2_RCON_PASSWORD=游戏服RCON密码
 set L4D2_RESTART_BY_RCON=true
-set STEAM_API_KEY=
 ```
 
 `L4D2_GAME_PATH` 必须指向 `left4dead2` 游戏目录本身，而不是上一级安装目录。

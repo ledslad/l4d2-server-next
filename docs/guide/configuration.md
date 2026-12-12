@@ -13,9 +13,20 @@
 | `L4D2_RCON_PASSWORD` | RCON 密码，需要和 `server.cfg` 一致。 | 空 |
 | `L4D2_RESTART_BY_RCON` | 重启服务器时是否优先使用 RCON。推荐设为 `true`。 | `false` |
 | `L4D2_RESTART_CMD` | 不使用 RCON 重启时执行的自定义命令。 | 空 |
-| `L4D2_CONTAINER_NAME` | 未配置重启命令时用于重启的 Docker 容器名。 | `l4d2` |
+| `L4D2_START_CMD` | 管理器执行的自定义启动命令，与停止命令成对配置。 | 空 |
+| `L4D2_STOP_CMD` | 管理器执行的自定义停止命令，与启动命令成对配置。 | 空 |
+| `L4D2_CONTAINER_NAME` | Docker 默认启动、停止和重启操作使用的游戏服容器名。 | `l4d2` |
 | `L4D2_PLUGIN_STORE_PATH` | 插件库数据目录。 | `./plugins` |
-| `STEAM_API_KEY` | 首页玩家列表中查询 Steam 账号的 L4D2 游戏时长。 | 空 |
+
+升级面板后，首页的 Steam 玩家资料由浏览器直接查询，旧部署中的 `STEAM_API_KEY` 可以移除。仍直接调用管理器旧接口 `/getUserPlaytime` 的自定义集成需要为该接口保留此变量。
+
+### 游戏服启停
+
+启动和停止命令都配置时，面板使用这组命令，管理器所在主机可以使用自己的服务管理器。只配置一条时，面板隐藏启停入口。两条均为空时，面板检查管理器能否通过 Docker 访问指定的容器，已停止的容器也可通过检查。重启仍优先遵循 `L4D2_RESTART_BY_RCON` 和 `L4D2_RESTART_CMD` 的配置。
+
+启停命令成功返回时，面板提示指令已发送。通过首页的“刷新”查询游戏服当前状态。
+
+安装脚本创建的 Docker 游戏服使用 `unless-stopped`。面板手动停止后，Docker 的这项策略会保留停服状态，即使 Docker 守护进程重启也是如此。显式执行 `docker compose up -d` 可以重新启动该服务。自部署环境能否保持停服，由所配置的服务管理器和自动拉起策略决定。参见 [Docker 重启策略](https://docs.docker.com/engine/containers/start-containers-automatically/)和 [Docker Compose up](https://docs.docker.com/reference/cli/docker/compose/up/)。
 
 ## 游戏服镜像变量
 
@@ -34,6 +45,8 @@
 - `auth.key`：授权码指纹密钥，迁移时必须与 `auth.db` 一起保留。
 - `manager_config.json`：自助授权、玩家统计、监控历史、地图精简、地图自动清理等设置。
 - `access_control.json`：面板黑白名单和可信代理配置。
+- `backups.yaml` 保存整服备份记录。升级时迁移插件库根目录中的旧文件，校验新文件有效且内容一致后删除旧文件。
+- `.plugin-config-backups.json` 保存单插件配置备份记录，首次创建备份时生成。
 - `map_lifecycle.json`：正式地图的成功导入时间、锁定状态和文件版本信息。
 - `map_lifecycle.initialized`：地图生命周期存储的初始化身份标记，需与状态文件一起保留。
 - `map_lifecycle.journal.json`：地图文件变更的未完成操作记录，正常完成后清理；异常退出后用于恢复。
@@ -41,7 +54,7 @@
 - `player_stats.db`：玩家在线统计数据。
 - `audit.db`：操作审计历史。
 
-这些数据不属于游戏目录。迁移管理器时，如果希望保留统计、授权码状态、地图锁定和历史监控，请保留该目录；地图生命周期数据还需要与游戏地图目录、`addons/maplist.txt` 保持同一停写时间点，见[备份迁移流程](/operations/migration)。
+保留备份、统计、授权码状态、地图锁定和历史监控时，请停机复制管理器的 `data/` 目录。地图生命周期数据需要与游戏地图目录和 `addons/maplist.txt` 保持同一停写时间点。插件资源仍在插件库目录中，可按需迁移。详见[备份迁移流程](/operations/migration)。
 
 ### 地图自动清理设置
 

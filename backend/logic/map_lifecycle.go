@@ -41,12 +41,13 @@ var cleanupMapLifecycleFile = func(root *os.Root, name string) error { return ro
 var mapLifecycleInitializedPaths = make(map[string]bool)
 
 type MapLifecycleRecord struct {
-	ID         string     `json:"id"`
-	Revision   string     `json:"revision"`
-	UploadedAt *time.Time `json:"uploaded_at"`
-	Locked     bool       `json:"locked"`
-	Size       int64      `json:"size"`
-	ModTimeNS  int64      `json:"mod_time_ns"`
+	DeletedOwner *deletedOwnerEvidence `json:"deleted_owner,omitempty"`
+	ID           string                `json:"id"`
+	Revision     string                `json:"revision"`
+	UploadedAt   *time.Time            `json:"uploaded_at"`
+	Locked       bool                  `json:"locked"`
+	Size         int64                 `json:"size"`
+	ModTimeNS    int64                 `json:"mod_time_ns"`
 }
 
 func (record *MapLifecycleRecord) UnmarshalJSON(data []byte) error {
@@ -570,6 +571,8 @@ func RefreshMapLifecycleFileLocked(name string) error {
 	record, found := store.Maps[name]
 	if !found {
 		record = mapLifecycleRecord(info)
+	} else if !sameMapLifecycleFile(record, info) {
+		record.DeletedOwner = nil
 	}
 	record.Size, record.ModTimeNS, record.Revision = info.Size(), info.ModTime().UnixNano(), uuid.NewString()
 	store.Maps[name] = record
@@ -638,6 +641,7 @@ func DeleteExpiredMapsLocked(now time.Time, retentionDays int) (MapDeleteResult,
 
 func deleteMapLifecycleNamesLocked(names []string, revisions map[string]string, cutoff *time.Time) (MapDeleteResult, error) {
 	result := newMapDeleteResult()
+	var library map[string]removalLibraryEntry
 	if err := RecoverMapLifecycleLocked(); err != nil {
 		return result, err
 	}
@@ -702,8 +706,12 @@ func deleteMapLifecycleNamesLocked(names []string, revisions map[string]string, 
 		}
 		journal.FilePresent = statErr == nil
 		if journal.FilePresent {
+			if library == nil {
+				library = removalLibraryLocked(journal)
+			}
 			removal := NewDeletedMapRemoval(name)
 			journal.RemovedMap = &removal
+			attachRemovalLibrary(&journal, library)
 		}
 		journal.Quarantine = journal.ID + ".vpk"
 		delete(journal.After.Maps, name)

@@ -5,7 +5,7 @@
 #include <sdktools>
 #include <l4d2_source_keyvalues>
 
-#define PLUGIN_VERSION "1.3.2"
+#define PLUGIN_VERSION "1.4.0"
 #define DATA_FILE "data/l4d2_custom_campaign_list.cfg"
 #define CONFIG_FILE "l4d2_custom_campaign_list"
 #define MENU_TIME 30

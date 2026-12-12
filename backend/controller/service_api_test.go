@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"l4d2-manager-next/consts"
 	"l4d2-manager-next/db"
+	"l4d2-manager-next/logic"
 	"l4d2-manager-next/model"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,59 @@ import (
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
+
+func TestServiceGroupedSearchFindsOwnersWithoutExpandingDelete(t *testing.T) {
+	row := func(id, workshop string) map[string]any {
+		return map[string]any{"id": id, "workshop_id": workshop, "_manager_filename": id + ".vpk"}
+	}
+	items := []map[string]any{row("main", "123456789"), row("123456790", "123456789"), row("other", "123456791"), row("unrelated", "123456792")}
+	items[1]["title"] = "Resource Part 1"
+	groups := map[string]logic.CampaignGroup{
+		"main.vpk":  {Parts: []logic.GroupMember{{Name: "123456790.vpk", Source: "reverse_reference"}}},
+		"other.vpk": {Parts: []logic.GroupMember{{Name: "123456790.vpk", Source: "required_items"}}},
+	}
+	for _, query := range []string{"123456790", "resource part", "123456790.vpk"} {
+		got := serviceGroupedMatches(items, groups, query)
+		if len(got) != 3 || got[0]["id"] != "main" || got[1]["id"] != "123456790" || got[2]["id"] != "other" {
+			t.Fatalf("grouped query %s: %+v", query, got)
+		}
+	}
+	if serviceMapMatches(items[0], "123456790") || serviceMapMatches(items[1], "123456790") {
+		t.Fatal("numeric delete lookup must only use the primary Workshop ID")
+	}
+	if got := serviceGroupedMatches(items, nil, "123456790"); len(got) != 1 || got[0]["id"] != "123456790" {
+		t.Fatal("unavailable groups should retain the direct match only", got)
+	}
+}
+
+func TestPublicManifestPrefersPerFileWorkshopTitle(t *testing.T) {
+	_, addons := setupRemoveTestPaths(t)
+	const name = "3478461158.vpk"
+	if err := os.WriteFile(consts.MapListFilePath, []byte(name+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(addons, name)
+	if err := os.WriteFile(path, []byte("resource"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := logic.SaveWorkshopMetaForVPK(path, logic.WorkshopMeta{WorkshopID: "3478461158", Title: " Dawn's Deception PART1\n"}); err != nil {
+		t.Fatal(err)
+	}
+	info := serviceMapInfo(name)
+	public := servicePublicMapItem(info)
+	if public["title"] != "Dawn's Deception PART1" || public["workshop_id"] != "3478461158" || info["title"] != "3478461158" {
+		t.Fatal(public, info)
+	}
+	info["title"] = "Dawn's Deception"
+	info["workshop_title"] = "Dawn's Deception PART2"
+	if servicePublicMapItem(info)["title"] != "Dawn's Deception PART2" {
+		t.Fatal("missing part suffix")
+	}
+	delete(info, "workshop_title")
+	if servicePublicMapItem(info)["title"] != info["title"] {
+		t.Fatal("missing campaign fallback")
+	}
+}
 
 func TestPublicManifestSnapshotsMatchAcrossEndpoints(t *testing.T) {
 	gin.SetMode(gin.TestMode)

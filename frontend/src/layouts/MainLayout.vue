@@ -101,7 +101,7 @@
       <a-layout-content
         class="main-content min-h-0 p-4 md:p-6 transition-colors duration-300 bg-gray-50 dark:bg-gray-950"
       >
-        <div class="mx-auto w-full animate-fade-in" :class="route.name === 'Maps' ? 'max-w-[132rem]' : 'max-w-6xl'">
+        <div class="mx-auto w-full max-w-6xl animate-fade-in">
           <router-view v-slot="{ Component }">
             <transition name="fade" mode="out-in">
               <keep-alive :include="['Maps']">

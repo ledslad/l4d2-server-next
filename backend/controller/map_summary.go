@@ -27,9 +27,10 @@ func GetMapSummaries(c *gin.Context) {
 	}
 
 	summaries := logic.GetMapSummaries(req.Maps)
-	if err := logic.PopulateMapProgress(summaries); err != nil {
+	err := logic.PopulateMapProgress(summaries)
+	if err != nil {
 		log.Printf("read map play progress: %v", err)
 	}
 	logic.PopulateMapDownloadTimes(summaries)
-	c.JSON(http.StatusOK, gin.H{"items": summaries})
+	c.JSON(http.StatusOK, gin.H{"items": summaries, "play_progress_available": err == nil})
 }

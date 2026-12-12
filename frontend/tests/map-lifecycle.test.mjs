@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
-import { computed, reactive, ref } from 'vue';
+import { computed, ref } from 'vue';
 
 const ts = createRequire(import.meta.url)('typescript');
 const source = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -173,27 +173,40 @@ test('disposed components ignore late list responses', async () => {
   assert.equal(state.maps.value.length, 0);
 });
 
-test('local maps keep reverse list order across searches and pages', () => {
-  const names = ['night-train.vpk', 'daylight.vpk', 'harbor.vpk', 'night-fall.vpk'];
+test('local maps keep naturally sorted packages together across searches and pages', () => {
+  const names = ['night-10.vpk', 'assets.vpk', 'night-2.vpk', 'harbor.vpk'];
   const sourceMaps = Object.freeze(names.map((name) => item(name)));
   const searchQuery = ref('');
-  const paginationConfig = reactive({ current: 1, pageSize: 2 });
-  const code = mapViewCode('maps', 'filteredMaps', 'currentPageMaps');
-  const page = vm.runInNewContext(compile(`${code}\ncurrentPageMaps;`), {
-    computed, lifecycleMaps: { value: sourceMaps }, searchQuery, paginationConfig,
-    mapSummaries: { value: { 'harbor.vpk': { campaigns: ['Night Harbor'] } } },
+  const page = ref(1);
+  const groups = { exports: {} };
+  vm.runInNewContext(compile(source('../src/utils/mapPackageGroups.ts')), groups);
+  const code = mapViewCode('maps', 'relatedPackages', 'compareMaps', 'packageGroups',
+    'matchesState', 'filteredGroups', 'pages', 'currentPage', 'currentGroups', 'currentPageMaps');
+  const rows = vm.runInNewContext(compile(`${code}\ncurrentPageMaps;`), {
+    ...groups.exports, computed, lifecycleMaps: { value: sourceMaps }, searchQuery, page, pageSize: ref(2),
+    stateFilter: ref('all'), currentGame: ref(null),
+    mapPackages: { value: {
+      'night-2.vpk': { has_chapters: true, dependencies: [{ name: 'assets.vpk', title: 'Assets' }] },
+    } },
+    mapSummaries: { value: { 'harbor.vpk': { campaigns: ['Moonlit Harbor'] } } },
   });
-  const pageNames = () => Array.from(page.value, (map) => map.name);
+  const pageNames = () => Array.from(rows.value, (map) => map.name);
 
-  assert.deepEqual(pageNames(), ['night-fall.vpk', 'harbor.vpk']);
-  paginationConfig.current = 2;
-  assert.deepEqual(pageNames(), ['daylight.vpk', 'night-train.vpk']);
+  assert.deepEqual(pageNames(), ['harbor.vpk']);
+  page.value = 2;
+  assert.deepEqual(pageNames(), ['night-2.vpk', 'assets.vpk']);
+  page.value = 3;
+  assert.deepEqual(pageNames(), ['night-10.vpk']);
 
   searchQuery.value = 'NiGhT';
-  paginationConfig.current = 1;
-  assert.deepEqual(pageNames(), ['night-fall.vpk', 'harbor.vpk']);
-  paginationConfig.current = 2;
-  assert.deepEqual(pageNames(), ['night-train.vpk']);
+  page.value = 1;
+  assert.deepEqual(pageNames(), ['night-2.vpk', 'assets.vpk']);
+  page.value = 2;
+  assert.deepEqual(pageNames(), ['night-10.vpk']);
+  searchQuery.value = 'assets';
+  assert.deepEqual(pageNames(), ['night-2.vpk', 'assets.vpk']);
+  searchQuery.value = 'moonlit';
+  assert.deepEqual(pageNames(), ['harbor.vpk']);
 });
 
 test('confirmation freezes both selected names and revisions before the user clicks OK', async () => {
@@ -221,7 +234,8 @@ test('old map summaries cannot overwrite a replaced map or clear its newer loadi
   const newResponse = deferred();
   let calls = 0;
   const context = {
-    summaryRequests: new Map(), summaryRequestId: 0, summaryDisposed: false,
+    AbortSignal, summaryRequests: new Map(), summaryRequestId: 0, summaryDisposed: false,
+    summaryAbort: new AbortController(), summaryCache: new Map(),
     lifecycleMaps: { value: [item('a.vpk', false, 'old')] },
     mapSummaries: { value: {} }, mapSummaryLoading: { value: {} },
     api: { getMapSummaries: () => (++calls === 1 ? oldResponse.promise : newResponse.promise) },
@@ -230,13 +244,16 @@ test('old map summaries cannot overwrite a replaced map or clear its newer loadi
   const oldRead = context.load(['a.vpk']);
   context.lifecycleMaps.value = [item('a.vpk', false, 'new')];
   const newRead = context.load(['a.vpk']);
+  assert.equal(calls, 2);
   oldResponse.resolve({ 'a.vpk': { title: 'Old campaign' } });
   await oldRead;
   assert.equal(context.mapSummaryLoading.value['a.vpk'], true);
   assert.equal(context.mapSummaries.value['a.vpk'], undefined);
+  assert.equal(context.summaryCache.has('a.vpk'), false);
   newResponse.resolve({ 'a.vpk': { title: 'New campaign' } });
   await newRead;
   assert.equal(context.mapSummaries.value['a.vpk'].title, 'New campaign');
+  assert.equal(context.summaryCache.get('a.vpk').revision, 'new');
   assert.equal(context.mapSummaryLoading.value['a.vpk'], false);
 });
 

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-  import { onBeforeUnmount, ref } from 'vue';
+  import { computed, onBeforeUnmount, ref } from 'vue';
   import { message } from 'ant-design-vue';
   import {
     CloseCircleOutlined,
     ExclamationCircleOutlined,
-    InboxOutlined,
+    CloudUploadOutlined,
+    FileZipOutlined,
     LoadingOutlined,
     PlayCircleOutlined,
   } from '@ant-design/icons-vue';
@@ -18,6 +19,7 @@
   } from '../services/api';
   import MapImportRejectionDetails from './MapImportRejectionDetails.vue';
   import { formatBytes, formatPercent } from '../utils/format';
+  import './mapTaskPanels.css';
 
   type MapUploadPhase = 'initializing' | 'uploading' | 'processing';
 
@@ -38,6 +40,11 @@
   const uploadPercents = ref<Record<string, number>>({});
   const uploadPhases = ref<Record<string, MapUploadPhase>>({});
   const uploadFailures = ref<Record<string, MapUploadFailure>>({});
+  const uploadCounts = computed(() => ({
+    active: fileList.value.filter((file) => file.status === 'uploading').length,
+    done: fileList.value.filter((file) => file.status === 'done').length,
+    errors: fileList.value.filter((file) => file.status === 'error').length,
+  }));
 
   // 磁盘使用率超过限制时的二次确认状态。只有管理员会走到这里：
   // 后端在 507 响应里用 can_force 标明当前角色能否确认。
@@ -401,7 +408,7 @@
 </script>
 
 <template>
-  <div class="space-y-4">
+  <div class="map-task-panel upload-panel">
     <a-upload-dragger
       v-model:fileList="fileList"
       name="file"
@@ -409,53 +416,53 @@
       :customRequest="customRequest"
       :showUploadList="false"
     >
-      <p class="ant-upload-drag-icon">
-        <InboxOutlined />
-      </p>
-      <p class="ant-upload-text">点击或拖拽上传地图文件</p>
-      <p class="ant-upload-hint">支持 VPK、ZIP、RAR、7z。VPK 文件缺少扩展名时会自动补齐。</p>
+      <div class="upload-prompt">
+        <CloudUploadOutlined class="upload-icon" />
+        <div class="text-base font-semibold"><span>选择文件</span> 或拖拽地图到这里</div>
+        <div class="upload-hint">支持多选 · VPK、ZIP、RAR、7z</div>
+        <div class="upload-hint">VPK 文件缺少扩展名时会自动补齐。</div>
+      </div>
     </a-upload-dragger>
 
-    <div v-if="fileList.length > 0" class="space-y-2 mt-4">
-      <div
-        v-for="file in fileList"
-        :key="file.uid"
-        class="flex flex-col gap-1 p-2 rounded border border-gray-200 dark:border-gray-700"
-      >
-        <div class="flex items-center justify-between">
-          <div class="flex flex-1 items-center gap-2 min-w-0">
-            <span class="text-sm truncate" :title="file.name">{{ file.name }}</span>
-            <span
-              v-if="file.status === 'uploading' && uploadPhases[file.name] === 'processing'"
-              class="flex items-center gap-1 text-xs text-blue-500 whitespace-nowrap"
-            >
-              <LoadingOutlined spin />
-              服务端处理中
-            </span>
-            <span
-              v-else-if="file.status === 'uploading' && uploadSpeeds[file.name]"
-              class="text-xs text-gray-500 whitespace-nowrap"
-            >
-              {{ uploadSpeeds[file.name] }}
-            </span>
+    <div v-if="fileList.length" class="task-summary mt-5 mb-3" aria-live="polite">
+      <span><FileZipOutlined /> 上传队列 <b>{{ fileList.length }}</b></span>
+      <span v-if="uploadCounts.active">进行中 <b>{{ uploadCounts.active }}</b></span>
+      <span>已完成 <b>{{ uploadCounts.done }}</b></span>
+      <span v-if="uploadCounts.errors">异常 <b>{{ uploadCounts.errors }}</b></span>
+    </div>
+    <ul v-if="fileList.length" class="task-list">
+      <li v-for="file in fileList" :key="file.uid" class="task-row">
+        <div class="upload-row" :class="{ resumable: file.status === 'error' && uploadStates[file.name] }">
+          <div class="min-w-0">
+            <div class="font-semibold" :title="file.name">{{ file.name }}</div>
+            <div class="task-meta">
+              <span v-if="file.status === 'done'" class="upload-done">上传成功</span>
+              <span v-else-if="file.status === 'uploading'" class="task-label">
+                <template v-if="uploadPhases[file.name] === 'processing'"><LoadingOutlined spin /> 服务端处理中</template>
+                <template v-else>{{ uploadPhases[file.name] === 'initializing' ? '初始化中' : '上传中' }}</template>
+              </span>
+              <span v-if="file.size != null">{{ formatBytes(file.size) }}</span>
+              <span v-if="file.status === 'uploading' && uploadSpeeds[file.name]">{{ uploadSpeeds[file.name] }}</span>
+              <span v-if="file.status === 'uploading' || file.status === 'error'">
+                {{ formatPercent(uploadPercents[file.name] || file.percent || 0) }}
+              </span>
+            </div>
             <a-tooltip
               v-if="file.status === 'error' && uploadFailures[file.name]"
               :title="getUploadFailureTooltip(uploadFailures[file.name])"
             >
-              <span
-                class="inline-block max-w-[240px] truncate align-bottom text-xs text-red-500 md:max-w-[420px]"
-              >
+              <span class="upload-error">
                 {{ getUploadFailureLabel(uploadFailures[file.name]) }}
               </span>
             </a-tooltip>
-            <span v-else-if="file.status === 'error'" class="text-xs text-red-500 whitespace-nowrap">
+            <span v-else-if="file.status === 'error'" class="upload-error">
               上传失败
             </span>
           </div>
-          <a-space>
+          <div class="upload-actions">
             <a-button
               v-if="file.status === 'error' && uploadStates[file.name]"
-              type="text"
+              type="link"
               size="small"
               class="!flex !items-center"
               @click="resumeUpload(file)"
@@ -477,11 +484,13 @@
               type="text"
               size="small"
               danger
+              :aria-label="'移除 ' + file.name"
+              title="移除记录"
               @click="removeUploadFile(file.uid)"
             >
               <template #icon><CloseCircleOutlined /></template>
             </a-button>
-          </a-space>
+          </div>
         </div>
         <MapImportRejectionDetails
           v-if="file.status === 'error' && uploadFailures[file.name]?.violations?.length"
@@ -489,6 +498,7 @@
         />
         <a-progress
           v-if="file.status === 'uploading' || file.status === 'done' || file.status === 'error'"
+          :aria-label="file.name + ' 上传进度 ' + formatPercent(uploadPercents[file.name] || file.percent || 0)"
           :percent="Number((uploadPercents[file.name] || file.percent || 0).toFixed(1))"
           size="small"
           :show-info="false"
@@ -500,8 +510,8 @@
                 : 'active'
           "
         />
-      </div>
-    </div>
+      </li>
+    </ul>
 
     <a-modal
       v-model:open="diskConfirmOpen"
@@ -560,24 +570,52 @@
 </template>
 
 <style scoped>
-  :global(.dark .ant-upload.ant-upload-drag) {
-    background-color: #1f2937 !important;
-    border-color: #374151 !important;
+  .upload-panel :deep(.ant-upload.ant-upload-drag) {
+    height: auto;
+    border-color: color-mix(in srgb, var(--task-accent) 35%, var(--task-line));
+    border-radius: 8px;
+    background: var(--task-soft);
   }
 
-  :global(.dark .ant-upload.ant-upload-drag .ant-upload-text) {
-    color: #e5e7eb !important;
+  .upload-panel :deep(.ant-upload.ant-upload-drag:is(:hover, :focus-within, .ant-upload-drag-hover)) {
+    background: var(--task-tint);
+    border-color: var(--task-accent);
   }
 
-  :global(.dark .ant-upload.ant-upload-drag .ant-upload-hint) {
-    color: #9ca3af !important;
+  .upload-prompt {
+    padding: 14px;
   }
 
-  :global(.dark .ant-upload.ant-upload-drag:hover) {
-    border-color: #3b82f6 !important;
+  .upload-icon {
+    margin-bottom: 8px;
+    color: var(--task-accent);
+    font-size: 36px;
   }
 
-  :global(.dark .ant-upload.ant-upload-drag .anticon) {
-    color: #3b82f6 !important;
+  .upload-prompt div > span { color: var(--task-accent); }
+  .upload-hint { margin-top: 4px; color: var(--task-muted); font-size: 13px; }
+  .upload-done { color: var(--task-success); }
+  .upload-error { color: var(--task-error); font-size: 13px; }
+
+  .upload-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .upload-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .upload-actions .ant-btn { min-width: 32px; height: 32px; }
+  .upload-panel .task-row > .ant-progress { display: block; margin: 4px 0 0; line-height: 1; }
+
+  @container (max-width: 480px) {
+    .upload-prompt { padding: 6px; }
+    .upload-row.resumable { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   }
 </style>

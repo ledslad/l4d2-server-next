@@ -1,6 +1,6 @@
 # 三方战役轮换列表
 
-当前版本为 `1.3.2`。
+当前版本为 `1.4.0`。
 
 管理员使用 `!clist` 管理一次性的三方战役待播放清单。插件从游戏 Mission
 数据中读取 `builtin=0` 的战役，只展示大图，不展示小关。
@@ -47,3 +47,9 @@ clist_empty_confirm_delay "30"
 Next 通过 `sm_clist_queue` 读取和编辑同一队列。写入时校验版本，避免覆盖游戏内的并发编辑。
 
 每次游玩的进度写入 `addons/sourcemod/data/sqlite/clist_progress.sq3`。小关开始、过关、团灭、终局成功、中断和管理员跳过都记录为事件。清空或重新生成队列后仍可在 Next 查询历史。进程重启时，插件将上一轮未结束的游玩标记为中断。
+
+## Web 生成待办协议（1.4.0）
+
+`sm_clist_queue preview all|unfinished name|random <revision>` 从同一 Mission 目录生成预览，排除当前战役；`unfinished` 仅排除有明确 `completed` 事件的战役。返回 `CLIST_PREVIEW <token> <revision>` 和标准 `MQ_LIST` 完整列表。
+
+`sm_clist_queue applygenerated <token> append|replace <revision>` 原子应用预览。`append` 对待执行项去重，`replace` 只替换待执行项；两者均保留当前执行战役、暂停状态及游玩历史，不立即切图。预览在 300 秒后过期，队列版本变化、游戏内编辑进行中或地图目录改变都会拒绝应用。热重载插件后需要重新预览。预览只在内存中保存一次，应用后销毁。

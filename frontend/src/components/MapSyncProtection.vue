@@ -1,8 +1,10 @@
 <script setup lang="ts">
   import { computed, onMounted, ref, watch } from 'vue';
   import { message } from 'ant-design-vue';
+  import { PlusOutlined, ReloadOutlined, SafetyOutlined, SearchOutlined } from '@ant-design/icons-vue';
   import { api, type MapSyncProtection, type MapSyncProtectionCandidate, type MapSyncProtectionDetails } from '../services/api';
   import MapSyncAllowlist from './MapSyncAllowlist.vue';
+  import './mapTaskPanels.css';
 
   const settings = ref<MapSyncProtection>();
   const showApproval = ref(false);
@@ -123,33 +125,46 @@
 </script>
 
 <template>
-  <section class="space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <p class="m-0 text-sm text-gray-500 dark:text-gray-400">
-        使用当前服务器同步时，LytVPK 会保留名单中的文件，并跳过对应的下载、替换和旧图清理。
+  <section class="map-task-panel protection-panel space-y-4">
+    <div class="task-toolbar sync-intro">
+      <p class="m-0 min-w-0 flex-1">
+        与当前服务器同步时，LytVPK 会保留名单中的文件，跳过下载、替换和旧图清理。
       </p>
-      <a-button :loading="loading" :disabled="saving || searching" @click="load">刷新</a-button>
+      <a-button :loading="loading" :disabled="saving || searching" @click="load">
+        <template #icon><ReloadOutlined /></template>
+        刷新
+      </a-button>
     </div>
 
-    <a-alert v-if="error" :message="error" type="error" show-icon />
+    <a-alert v-if="error" :message="error" type="error" show-icon class="wrap-anywhere" />
     <template v-if="settings">
       <form
         id="map-sync-protection-form"
-        class="space-y-3 rounded-xl border border-gray-200 bg-gray-50 p-3 dark:border-gray-700 dark:bg-gray-800/60"
+        class="sync-form space-y-3"
         @submit.prevent="preview"
       >
-        <div class="flex gap-2">
-          <a-input id="map-sync-protection-input" v-model:value="input" aria-label="工坊 ID 或 VPK 文件名" placeholder="输入工坊 ID 或 VPK 文件名" :disabled="saving || loading" />
-          <a-button type="primary" html-type="submit" :loading="searching" :disabled="!input.trim() || saving || loading">添加保护</a-button>
+        <div class="task-toolbar sync-add">
+          <a-input
+            id="map-sync-protection-input"
+            v-model:value="input"
+            aria-label="工坊 ID 或 VPK 文件名"
+            placeholder="输入工坊 ID 或 VPK 文件名"
+            :disabled="saving || loading"
+          />
+          <a-button type="primary" html-type="submit" :loading="searching" :disabled="!input.trim() || saving || loading">
+            <template #icon><PlusOutlined /></template>
+            添加保护
+          </a-button>
         </div>
-        <a-alert v-if="previewError" :message="previewError" type="warning" />
-        <ul v-if="candidates.length" class="m-0 list-none divide-y divide-gray-200 pl-0 dark:divide-gray-700" aria-live="polite">
-          <li v-for="candidate in candidates" :key="candidate.value" class="flex flex-wrap items-center justify-between gap-2 py-2">
+        <a-alert v-if="previewError" :message="previewError" type="warning" class="wrap-anywhere" />
+        <ul v-if="candidates.length" class="task-list sync-candidates bg-white dark:bg-gray-900" aria-live="polite">
+          <li v-for="candidate in candidates" :key="candidate.value" class="task-row sync-row">
             <div class="min-w-0 wrap-anywhere">
               <div class="font-medium">{{ candidateDetails(candidate)?.title || candidateDetails(candidate)?.filename || candidate.value }}</div>
-              <div class="text-xs text-gray-500 dark:text-gray-400">
-                {{ ruleLabel(candidate.value) }} · {{ candidate.value }}
-                <template v-if="candidateDetails(candidate)?.filename && candidateDetails(candidate)?.filename !== candidate.value"> · {{ candidateDetails(candidate)?.filename }}</template>
+              <div class="task-meta">
+                <span class="task-label">{{ ruleLabel(candidate.value) }}</span>
+                <span>{{ candidate.value }}</span>
+                <span v-if="candidateDetails(candidate)?.filename && candidateDetails(candidate)?.filename !== candidate.value">{{ candidateDetails(candidate)?.filename }}</span>
               </div>
               <div v-if="candidate.workshop_miss" class="mt-1 text-xs text-amber-700 dark:text-amber-300">工坊项目查不到，可能已下架。仍要按此 ID 保存？</div>
             </div>
@@ -163,25 +178,35 @@
         <a-button v-if="candidates.length" size="small" type="text" :disabled="saving || searching" @click="candidates = []">取消</a-button>
       </form>
 
-      <div class="overflow-hidden rounded-xl border border-gray-200 dark:border-gray-700">
-        <div v-if="rules.length" class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-3 py-2 dark:border-gray-800">
-          <span class="text-sm font-medium">已保护 <span class="ml-1 tabular-nums text-gray-500">{{ rules.length }}</span></span>
-          <a-input v-model:value="search" allow-clear class="!w-full sm:!w-72" placeholder="搜索已保护条目" aria-label="搜索保护名单" />
+      <div>
+        <div class="task-toolbar sync-search mb-3 justify-between">
+          <div class="task-summary">
+            <span><SafetyOutlined /> 已保护 <b>{{ rules.length }}</b></span>
+            <span v-if="search.trim()">匹配 <b>{{ filtered.length }}</b></span>
+          </div>
+          <a-input v-if="rules.length" v-model:value="search" allow-clear placeholder="搜索已保护条目" aria-label="搜索保护名单">
+            <template #prefix><SearchOutlined /></template>
+          </a-input>
         </div>
-        <ul v-if="pageRows.length" class="m-0 list-none divide-y divide-gray-100 pl-0 dark:divide-gray-800">
-          <li v-for="rule in pageRows" :key="rule" class="flex flex-wrap items-center justify-between gap-2 px-3 py-3">
+        <ul v-if="pageRows.length" class="task-list">
+          <li v-for="rule in pageRows" :key="rule" class="task-row sync-row">
             <div class="min-w-0 wrap-anywhere">
-              <div class="font-medium">{{ settings.details?.[rule]?.title || settings.details?.[rule]?.filename || rule }}</div>
-              <div class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                {{ ruleLabel(rule) }}<template v-if="settings.details?.[rule]?.title || settings.details?.[rule]?.filename"> · {{ rule }}</template>
-                <template v-if="settings.details?.[rule]?.filename && settings.details[rule]?.filename !== rule"> · {{ settings.details[rule]?.filename }}</template>
+              <div class="font-semibold">{{ settings.details?.[rule]?.title || settings.details?.[rule]?.filename || rule }}</div>
+              <div class="task-meta">
+                <span class="task-label" :class="{ 'filename-label': ruleLabel(rule) === '按文件名' }">{{ ruleLabel(rule) }}</span>
+                <span v-if="settings.details?.[rule]?.title || settings.details?.[rule]?.filename">{{ rule }}</span>
+                <span v-if="settings.details?.[rule]?.title && settings.details[rule]?.filename && settings.details[rule]?.filename !== rule">{{ settings.details[rule]?.filename }}</span>
               </div>
             </div>
-            <a-button size="small" type="text" :disabled="saving || loading || searching" :aria-label="'取消保护 ' + rule" @click="save(rules.filter((item) => item !== rule))">取消保护</a-button>
+            <a-button size="small" type="text" danger :disabled="saving || loading || searching" :aria-label="'取消保护 ' + rule" @click="save(rules.filter((item) => item !== rule))">取消保护</a-button>
           </li>
         </ul>
-        <p v-else class="m-0 px-3 py-5 text-sm text-gray-500 dark:text-gray-400">{{ search.trim() ? '没有符合搜索条件的条目' : '暂未添加保护规则' }}</p>
-        <div v-if="filtered.length > pageSize" class="border-t border-gray-100 px-3 py-2 dark:border-gray-800">
+        <div v-else class="task-list task-empty">
+          <SearchOutlined v-if="search.trim()" />
+          <SafetyOutlined v-else />
+          {{ search.trim() ? '没有符合搜索条件的条目' : '暂未添加保护规则' }}
+        </div>
+        <div v-if="filtered.length > pageSize" class="mt-3 flex justify-end">
           <a-pagination v-model:current="page" size="small" :total="filtered.length" :page-size="pageSize" :show-size-changer="false" />
         </div>
       </div>
@@ -194,3 +219,38 @@
     </template>
   </section>
 </template>
+
+<style scoped>
+  .sync-intro,
+  .sync-search .anticon { color: var(--task-muted); }
+
+  .sync-form {
+    padding: 16px;
+    border: 1px solid var(--task-line);
+    border-radius: 8px;
+    background: var(--task-soft);
+  }
+
+  .sync-add > .ant-input { flex: 1 1 200px; min-width: 0; }
+  .sync-search > .ant-input-affix-wrapper { width: min(100%, 292px); }
+
+  .sync-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: center;
+  }
+
+  .sync-row .ant-btn { height: 32px; }
+  .sync-row .filename-label { background: var(--task-soft); color: var(--task-muted); }
+
+  @container (max-width: 480px) {
+    .sync-intro { font-size: 13px; }
+    .sync-form { padding: 10px; }
+    .sync-add > .ant-btn,
+    .sync-add > .ant-input,
+    .sync-search > .ant-input-affix-wrapper { flex: 1 1 100%; }
+    .sync-candidates .sync-row { grid-template-columns: minmax(0, 1fr); }
+    .sync-candidates .ant-btn { justify-self: end; }
+  }
+</style>

@@ -20,6 +20,9 @@ func main() {
 	if err := logic.InitPluginMetadata(); err != nil {
 		log.Printf("plugin metadata initialization: %v", err)
 	}
+	if err := logic.MigrateWholeBackupStorage(); err != nil {
+		log.Printf("whole backup storage migration: %v", err)
+	}
 	// Initialize DB if enabled
 	db.InitDB()
 	db.InitPlayerStatsDB()
@@ -95,6 +98,9 @@ func main() {
 	cleanupContext, stopMapCleanup := context.WithCancel(context.Background())
 	defer stopMapCleanup()
 	logic.StartMapCleanup(cleanupContext)
+	if lifecycleErr == nil {
+		go logic.RunMapLibrary(cleanupContext)
+	}
 
 	router.MaxMultipartMemory = 1 << 25 // 限制表单内存缓存为32M
 
@@ -138,6 +144,9 @@ func main() {
 	router.POST("/upload/merge", middlewares.Auth(), controller.UploadMerge)
 	router.POST("/upload/cancel", middlewares.Auth(), controller.UploadCancel)
 	router.POST("/restart", middlewares.Auth(), controller.Restart)
+	router.GET("/server/power/capabilities", middlewares.Auth(), controller.GetServerPowerCapabilities)
+	router.POST("/server/start", middlewares.Auth(), controller.StartServer)
+	router.POST("/server/stop", middlewares.Auth(), controller.StopServer)
 	router.POST("/clear", middlewares.Auth(), controller.Clear)
 	router.POST("/list", middlewares.Auth(), controller.List)
 	router.POST("/maps/list", middlewares.Auth(), controller.ListMapLifecycle)
@@ -150,6 +159,9 @@ func main() {
 	router.POST("/maps/detail", middlewares.Auth(), controller.GetMapMissionDetail)
 	router.POST("/maps/summary", middlewares.Auth(), controller.GetMapSummaries)
 	router.GET("/maps/packages", middlewares.Auth(), controller.GetMapPackageRelations)
+	router.GET("/maps/library", middlewares.Auth(), controller.ManagerMapLibrary)
+	router.POST("/maps/library/refresh", middlewares.Auth(), controller.RefreshMapLibrary)
+	router.GET("/maps/gallery", middlewares.Auth(), controller.GetMapGallery)
 	router.POST("/maps/inspection/global-scripts", middlewares.Auth(), controller.GetMapGlobalScripts)
 	router.POST("/maps/inspection/script-overrides", middlewares.Auth(), controller.GetMapScriptOverrides)
 	router.POST("/maps/inspection/global-scripts/update", middlewares.Auth(), controller.UpdateMapGlobalScript)
@@ -161,6 +173,8 @@ func main() {
 		mapQueue.POST("/snapshot", controller.GetMapQueueSnapshot)
 		mapQueue.POST("/add", controller.AddMapQueueItem)
 		mapQueue.POST("/replace", controller.ReplaceMapQueue)
+		mapQueue.POST("/generate/preview", controller.PreviewMapQueue)
+		mapQueue.POST("/generate/apply", controller.ApplyGeneratedMapQueue)
 		mapQueue.POST("/remove", controller.RemoveMapQueueItems)
 		mapQueue.POST("/start", controller.StartMapQueue)
 		mapQueue.POST("/pause", controller.PauseMapQueue)
@@ -181,6 +195,9 @@ func main() {
 	router.GET("/health", controller.ServiceHealth)
 	router.GET("/api/public/maps", controller.ServicePublicMaps)
 	router.GET("/api/public/maps/deleted", controller.ServicePublicDeletedMaps)
+	router.GET("/api/public/maps/:id/detail", controller.PublicMapDetail)
+	router.GET("/api/public/maps/:id/thumbnail", controller.PublicMapPicture)
+	router.GET("/api/public/maps/:id/preview", controller.PublicMapPicture)
 	serviceAPI := router.Group("/api", middlewares.ServiceAPIAuth())
 	{
 		serviceAPI.GET("/maps", controller.ServiceListMaps)
@@ -286,6 +303,15 @@ func main() {
 		plugins.POST("/delete", controller.DeletePlugin)
 		plugins.POST("/config", controller.GetPluginConfig)
 		plugins.POST("/config/update", controller.UpdatePluginConfig)
+		plugins.POST("/config/exec", controller.ExecPluginConfig)
+		plugins.POST("/config-backups/candidates", controller.ListPluginConfigBackupCandidates)
+		plugins.POST("/config-backups/list", controller.ListPluginConfigBackups)
+		plugins.POST("/config-backups/create", controller.CreatePluginConfigBackup)
+		plugins.POST("/config-backups/detail", controller.GetPluginConfigBackup)
+		plugins.POST("/config-backups/targets", controller.ListPluginConfigBackupTargets)
+		plugins.POST("/config-backups/preview", controller.PreviewPluginConfigBackup)
+		plugins.POST("/config-backups/apply", controller.ApplyPluginConfigBackup)
+		plugins.POST("/config-backups/delete", controller.DeletePluginConfigBackup)
 		plugins.POST("/text-config/list", controller.ListPluginTextConfigs)
 		plugins.POST("/text-config/read", controller.ReadPluginTextConfig)
 		plugins.POST("/text-config/update", controller.UpdatePluginTextConfig)
