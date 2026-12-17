@@ -25,11 +25,13 @@
   } from '@ant-design/icons-vue';
   import { useAuthStore } from '../stores/auth';
   import { useThemeStore } from '../stores/theme';
+  import { useMapCloudSyncStore } from '../stores/mapCloudSync';
 
   const props = withDefaults(defineProps<{ collapsed?: boolean; mobile?: boolean }>(), {
     collapsed: false,
     mobile: false,
   });
+  const cloudSync = useMapCloudSyncStore();
   const emit = defineEmits<{ close: []; 'toggle-collapse': [] }>();
 
   interface NavigationLink {
@@ -219,8 +221,16 @@
           @click="handleNavigate"
         >
           <a-menu-item v-for="item in commonLinks" :key="item.key" :title="item.label">
-            <template #icon><component :is="item.icon" /></template>
+            <template #icon>
+              <span v-if="item.key === '/maps' && authStore.isAdmin" :title="cloudSync.label">
+                <a-badge :status="cloudSync.status?.running ? 'processing' : cloudSync.error || cloudSync.status?.last_error ? 'error' : cloudSync.status?.enabled ? 'success' : 'default'">
+                  <component :is="item.icon" />
+                </a-badge>
+              </span>
+              <component :is="item.icon" v-else />
+            </template>
             <span>{{ item.label }}</span>
+            <span v-if="item.key === '/maps' && authStore.isAdmin && !collapsed" class="ml-2 text-xs opacity-70" role="status">{{ cloudSync.label }}</span>
           </a-menu-item>
 
           <a-menu-divider />

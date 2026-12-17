@@ -3,7 +3,7 @@
   import { api } from '../services/api';
 
   const props = withDefaults(defineProps<{
-    name: string; id: string; version?: string; fallback?: string; index?: number; original?: boolean;
+    name: string; id: string; localCover?: boolean; version?: string; fallback?: string; index?: number; original?: boolean;
   }>(), { index: -1, version: '', fallback: '' });
   const host = ref<HTMLElement>();
   const visible = ref(false);
@@ -18,10 +18,10 @@
     observer.observe(host.value!);
   });
   onBeforeUnmount(() => observer?.disconnect());
-  watch(() => [visible.value, props.name, props.id, props.index, props.version, props.original, props.fallback],
+  watch(() => [visible.value, props.name, props.id, props.index, props.version, props.localCover, props.original, props.fallback],
     async (_, __, cleanup) => {
       src.value = '';
-      if (!visible.value || !props.id) return;
+      if (!visible.value || (!props.id && !props.localCover)) return;
       const abort = new AbortController();
       let url = '';
       cleanup(() => { abort.abort(); if (url) URL.revokeObjectURL(url); });

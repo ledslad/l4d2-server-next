@@ -29,6 +29,7 @@ type MapSummary struct {
 }
 
 type MapCampaignKey struct {
+	Title        string
 	FirstMap     string
 	ChapterCount int
 	Chapters     []string
@@ -44,7 +45,7 @@ func MapCampaignKeys(campaigns []*Campaign) []MapCampaignKey {
 					codes = append(codes, normalizeMapChapterCode(chapter.Code))
 				}
 			}
-			keys = append(keys, MapCampaignKey{FirstMap: normalizeMapChapterCode(campaign.Chapters[0].Code), ChapterCount: len(campaign.Chapters), Chapters: codes})
+			keys = append(keys, MapCampaignKey{Title: strings.TrimSpace(campaign.Title), FirstMap: normalizeMapChapterCode(campaign.Chapters[0].Code), ChapterCount: len(campaign.Chapters), Chapters: codes})
 		}
 	}
 	return keys

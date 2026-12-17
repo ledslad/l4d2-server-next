@@ -182,6 +182,7 @@ func (batch *mapImportBatch) commit() (names []string, returnErr error) {
 	}); err != nil {
 		return nil, fmt.Errorf("记录地图失败: %w", err)
 	}
+	logic.RequestMapCloudSync()
 	return names, nil
 }
 

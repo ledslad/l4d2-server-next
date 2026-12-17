@@ -57,6 +57,19 @@ func ReadArchive(r io.Reader) (*Archive, error) {
 	return &a, nil
 }
 
+// ReadDirectory reads the header and directory tree without scanning embedded data
+// or verifying the archive signature. File.Open still verifies the entry CRC.
+func ReadDirectory(r io.Reader) (*Archive, error) {
+	var a Archive
+	if err := a.readHeader(r); err != nil {
+		return nil, err
+	}
+	if _, err := a.readTree(r); err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
 func (a *Archive) readHeader(r io.Reader) error {
 	err := binary.Read(r, binary.LittleEndian, &a.Header)
 	if err != nil {
@@ -99,6 +112,10 @@ func (a *Archive) readTree(r io.Reader) ([]byte, error) {
 	check := md5.New()
 	tr := bufio.NewReader(io.TeeReader(io.LimitReader(r, int64(a.TreeSize)), check))
 
+	dataOffset := a.TreeSize + uint32(binary.Size(a.Header))
+	if a.Version >= version2 {
+		dataOffset += uint32(binary.Size(a.Header2))
+	}
 	var f File
 
 	for {
@@ -189,7 +206,7 @@ func (a *Archive) readTree(r io.Reader) ([]byte, error) {
 					return nil, fmt.Errorf("vpk: reading tree: %w", err)
 				}
 
-				f.fileOffset = a.TreeSize + uint32(binary.Size(a.Header))
+				f.fileOffset = dataOffset
 
 				a.Files = append(a.Files, f)
 			}

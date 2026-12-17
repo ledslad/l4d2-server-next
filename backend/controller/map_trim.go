@@ -108,6 +108,7 @@ func TrimMap(c *gin.Context) {
 	if err := logic.InspectAndStoreMapVPK(mapName, sourcePath); err != nil {
 		log.Printf("重新检测精简后的地图 VPK 失败（%s）: %v", mapName, err)
 	}
+	logic.RequestMapCloudSync()
 
 	savedSize := originalSize - trimmedSize
 	c.JSON(http.StatusOK, newMapTrimResponse(true, fmt.Sprintf("精简成功，节省 %s", formatFileSize(savedSize)), originalSize, trimmedSize))

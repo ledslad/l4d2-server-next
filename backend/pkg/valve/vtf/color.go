@@ -246,24 +246,24 @@ func decodeRGBA64(format ImageFormat, b []byte) color.RGBA64 {
 	return color.RGBA64Model.Convert(decodeColor(format, b)).(color.RGBA64)
 }
 
-func decodeS3TC(b []byte, x, y int, alpha bool) color.RGBA {
+func decodeS3TC(b []byte, x, y int, alpha, forceFourColors bool) color.RGBA {
 	c0 := binary.LittleEndian.Uint16(b)
 	c1 := binary.LittleEndian.Uint16(b[2:])
 	c0c := color.RGBA(rgbaFrom565(c0))
 	c1c := color.RGBA(rgbaFrom565(c1))
-	switch (b[7-y] >> ((3 - x) << 1)) & 3 {
+	switch (b[4+y] >> (2 * x)) & 3 {
 	case 0:
 		return c0c
 	case 1:
 		return c1c
 	case 2:
-		if c0 <= c1 {
+		if c0 <= c1 && !forceFourColors {
 			return mixRGBA(c0c, 1, c1c, 1)
 		}
 
 		return mixRGBA(c0c, 2, c1c, 1)
 	case 3:
-		if c0 <= c1 {
+		if c0 <= c1 && !forceFourColors {
 			if alpha {
 				return color.RGBA{0, 0, 0, 0}
 			}
@@ -306,13 +306,13 @@ func decode3Dc(b []byte, x, y int) uint8 {
 func decodeCompressedColor(format ImageFormat, b []byte, x, y int) color.Color {
 	switch format {
 	case ImageFormatDXT1:
-		return decodeS3TC(b, x, y, false)
+		return decodeS3TC(b, x, y, false, false)
 	case ImageFormatDXT1OneBitAlpha:
-		return decodeS3TC(b, x, y, true)
+		return decodeS3TC(b, x, y, true, false)
 	case ImageFormatDXT3:
-		c := color.NRGBA(decodeS3TC(b[8:], x, y, false))
+		c := color.NRGBA(decodeS3TC(b[8:], x, y, false, true))
 		alphaBits := b[y<<1|x>>1]
-		if x&1 == 0 {
+		if x&1 != 0 {
 			alphaBits >>= 4
 		} else {
 			alphaBits &= 15
@@ -320,7 +320,7 @@ func decodeCompressedColor(format ImageFormat, b []byte, x, y int) color.Color {
 		c.A = alphaBits | alphaBits<<4
 		return c
 	case ImageFormatDXT5:
-		c := color.NRGBA(decodeS3TC(b[8:], x, y, false))
+		c := color.NRGBA(decodeS3TC(b[8:], x, y, false, true))
 		c.A = decode3Dc(b, x, y)
 
 		return c

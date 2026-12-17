@@ -5,9 +5,18 @@
   import { BulbOutlined, MenuOutlined } from '@ant-design/icons-vue';
   import AppNavigation from '../components/AppNavigation.vue';
   import { useThemeStore } from '../stores/theme';
+  import { useAuthStore } from '../stores/auth';
+  import { useMapCloudSyncStore } from '../stores/mapCloudSync';
   import FilingFooter from '../components/FilingFooter.vue';
 
   const themeStore = useThemeStore();
+  const authStore = useAuthStore();
+  const cloudSync = useMapCloudSyncStore();
+  watch(() => [authStore.isAuthenticated, authStore.isAdmin, authStore.password] as const, ([authenticated, admin]) => {
+    cloudSync.stop();
+    if (authenticated && admin) void cloudSync.refresh();
+  }, { immediate: true });
+  onUnmounted(cloudSync.stop);
   const route = useRoute();
   const MENU_COLLAPSED_STORAGE_KEY = 'l4d2_manager_menu_collapsed';
   const storedCollapsed = localStorage.getItem(MENU_COLLAPSED_STORAGE_KEY);
@@ -87,6 +96,7 @@
             <MenuOutlined class="text-lg" />
           </button>
           <span class="truncate text-lg font-bold text-blue-600 dark:text-blue-400">L4D2 Manager</span>
+          <span v-if="authStore.isAdmin" class="shrink-0 text-xs" role="status">{{ cloudSync.label }}</span>
         </div>
         <button
           type="button"

@@ -20,12 +20,14 @@ import (
 )
 
 type LibraryReference struct {
+	MapID      string `json:"map_id,omitempty"`
 	WorkshopID string `json:"workshop_id"`
 	Title      string `json:"title"`
 	SteamURL   string `json:"steam_url"`
 }
 
 type LibraryMetadata struct {
+	LocalCover    bool               `json:"local_cover,omitempty"`
 	GroupID       string             `json:"group_id"`
 	Role          string             `json:"role"`
 	Part          int                `json:"part,omitempty"`
@@ -46,6 +48,7 @@ type LibraryMetadata struct {
 }
 
 type LibraryEntry struct {
+	LocalCover string          `json:"-"`
 	ID         string          `json:"id"`
 	Name       string          `json:"name"`
 	WorkshopID string          `json:"workshop_id"`
@@ -57,6 +60,7 @@ type libraryHash struct {
 	Name           string
 	Size, Modified int64
 	Sum            string
+	Local          *localMapFacts `json:"local,omitempty"`
 }
 
 func libraryPath(name string) string {
@@ -77,13 +81,18 @@ func libraryFile(name string) (os.FileInfo, error) {
 	return st, nil
 }
 
-func cachedLibraryHash(name string, st os.FileInfo) string {
+func cachedLibraryRecord(name string, st os.FileInfo) (libraryHash, bool) {
 	data, err := os.ReadFile(libraryPath(name))
-	var v libraryHash
-	if err != nil || json.Unmarshal(data, &v) != nil || v.Name != name || v.Size != st.Size() || v.Modified != st.ModTime().UnixNano() || len(v.Sum) != 64 {
-		return ""
+	var record libraryHash
+	if err != nil || json.Unmarshal(data, &record) != nil || record.Name != name || record.Size != st.Size() || record.Modified != st.ModTime().UnixNano() || len(record.Sum) != 64 {
+		return libraryHash{}, false
 	}
-	return v.Sum
+	return record, true
+}
+
+func cachedLibraryHash(name string, st os.FileInfo) string {
+	record, _ := cachedLibraryRecord(name, st)
+	return record.Sum
 }
 
 // Only the single background indexer reads VPK bytes; requests read its verified record.
@@ -92,28 +101,26 @@ func indexLibraryFile(name string) error {
 	if err != nil {
 		return err
 	}
-	if cachedLibraryHash(name, st) != "" {
+	record, current := cachedLibraryRecord(name, st)
+	if current && record.Local != nil && record.Local.Version == localMapFactsVersion {
 		return nil
 	}
-	f, err := os.Open(filepath.Join(consts.AddonsBasePath, name))
-	if err != nil {
-		return err
+	if !current {
+		sum, err := readLibraryDigest(name, st)
+		if err != nil {
+			return err
+		}
+		record = libraryHash{Name: name, Size: st.Size(), Modified: st.ModTime().UnixNano(), Sum: sum}
 	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(st, opened) {
-		return ErrMapLifecycleConflict
-	}
-	h := sha256.New()
-	n, err := io.Copy(h, f)
+	record.Local, err = readLocalMapFacts(name, st)
 	if err != nil {
 		return err
 	}
 	now, err := libraryFile(name)
-	if err != nil || !os.SameFile(st, now) || n != st.Size() || n != now.Size() || !st.ModTime().Equal(now.ModTime()) {
+	if err != nil || !os.SameFile(st, now) || st.Size() != now.Size() || !st.ModTime().Equal(now.ModTime()) {
 		return ErrMapLifecycleConflict
 	}
-	raw, err := json.Marshal(libraryHash{name, n, now.ModTime().UnixNano(), fmt.Sprintf("%x", h.Sum(nil))})
+	raw, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
@@ -122,6 +129,27 @@ func indexLibraryFile(name string) error {
 		return err
 	}
 	return atomicWriteFile(path, raw, 0600)
+}
+
+func readLibraryDigest(name string, st os.FileInfo) (string, error) {
+	f, err := os.Open(filepath.Join(consts.AddonsBasePath, name))
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(st, opened) {
+		return "", ErrMapLifecycleConflict
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", err
+	}
+	if n != st.Size() {
+		return "", ErrMapLifecycleConflict
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
 func RunMapLibrary(ctx context.Context) {
@@ -216,7 +244,7 @@ func runLibraryGallery(ctx context.Context) {
 var libraryPart = regexp.MustCompile(`(?i)(?:part[ _-]*|\[\s*|\(\s*)([0-9]{1,3})(?:\s*(?:of|/)\s*([0-9]{1,3}))?\s*[\])]?$`)
 
 func (e LibraryEntry) ref() LibraryReference {
-	return LibraryReference{e.WorkshopID, e.Library.Title, "https://steamcommunity.com/sharedfiles/filedetails/?id=" + e.WorkshopID}
+	return LibraryReference{WorkshopID: e.WorkshopID, Title: e.Library.Title, SteamURL: "https://steamcommunity.com/sharedfiles/filedetails/?id=" + e.WorkshopID}
 }
 
 // Only consider exact IDs present in this already filtered snapshot. Neither a

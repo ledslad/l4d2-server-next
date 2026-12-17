@@ -18,6 +18,7 @@
     selected: Set<string>;
     folded: boolean;
     failedPreviews: Set<string>;
+    localCovers: Record<string, string>;
     canOpen: (name: string) => boolean;
     hasWarnings: (name: string) => boolean;
   }>();
@@ -28,7 +29,8 @@
   const lead = computed(() => props.group[0]);
   const multi = computed(() => props.group.length > 1);
   const summary = computed(() => props.summaries[lead.value.name]);
-  const isCampaign = ({ name }: MapLifecycleItem) => !!(props.packages[name]?.has_chapters || props.summaries[name]?.chapter_count);
+  const isCampaign = ({ name }: MapLifecycleItem) => !props.packages[name]?.local_dependency &&
+    !!(props.packages[name]?.has_chapters || props.summaries[name]?.chapter_count);
   const campaigns = computed(() => props.group.filter(isCampaign));
   const dependencies = computed(() => props.group.length - campaigns.value.length);
   const warnings = computed(() => props.group.filter(file => file.error || props.hasWarnings(file.name)));
@@ -46,6 +48,7 @@
   const shortTime = (date: string) => formatMapTime(date).replace(/^\d{4}\//, '');
   const fileTitle = (file: MapLifecycleItem) => props.summaries[file.name]?.workshop?.title || file.title || file.name;
   const progressRows = computed(() => props.group.flatMap(file => {
+    if (props.packages[file.name]?.local_dependency) return [];
     const data = props.summaries[file.name];
     const game = props.currentGame?.filename === file.name ? props.currentGame : null;
     const rows = (data?.play_progress ?? []).map(progress => ({
@@ -68,6 +71,7 @@
       <div class="identity">
         <MapWorkshopInfo :name="lead.name" :title="summary?.title || lead.title" :workshop="summary?.workshop"
           :loading="!summary && loading[lead.name]" :disabled="!canOpen(lead.name)"
+          :local-cover-version="localCovers[lead.name]"
           :preview-failed="failedPreviews.has(getWorkshopPreviewURL(summary?.workshop))"
           @details="emit('details', lead.name)" @image-error="emit('imageError', $event)" />
         <div v-if="multi" class="meta">

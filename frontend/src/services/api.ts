@@ -566,11 +566,12 @@ export interface LibraryRow {
   id: string;
   name: string;
   workshop_id: string;
-  library: { group_id: string; role: string; chapter_count?: number; title: string; author_name?: string; part?: number; part_total?: number };
+  library: { group_id: string; role: string; chapter_count?: number; title: string; author_name?: string; part?: number; part_total?: number; local_cover?: boolean; thumbnail_version?: string };
 }
 
 export interface MapPackageRelations {
   has_chapters?: boolean;
+  local_dependency?: boolean;
   dependency_of?: MapPackageReference[];
   dependencies?: MapPackageReference[];
 }
@@ -618,6 +619,47 @@ export interface MapCleanupConfig {
   check_time: string;
   timezone: string;
   next_check_at: string;
+}
+
+export interface MapCloudSyncConfig {
+  enabled: boolean;
+  url: string;
+  path: string;
+  username?: string;
+  password_set: boolean;
+}
+
+export interface MapCloudSyncTask {
+  name: string;
+  action: string;
+  status: string;
+  size?: number;
+  error?: string;
+  updated_at: string;
+}
+
+export interface MapCloudSyncStatus {
+  enabled: boolean;
+  running: boolean;
+  initial_sync_pending: boolean;
+  last_run_at?: string;
+  last_success_at?: string;
+  last_error?: string;
+  local_files: number;
+  remote_files: number;
+  uploaded: number;
+  deleted: number;
+  tasks: MapCloudSyncTask[];
+  files: MapCloudSyncTask[];
+}
+
+export interface MapCloudSyncPreview {
+  config_key: string;
+  local_files: number;
+  remote_files: number;
+  uploads: MapCloudSyncTask[];
+  deletes: MapCloudSyncTask[];
+  verify: MapCloudSyncTask[];
 }
 
 export type PluginExportStatus = 'pending' | 'compressing' | 'completed' | 'failed' | 'cancelled';
@@ -860,7 +902,7 @@ class ApiService {
 
   async workshopImage(name: string, id: string, index: number, thumb: boolean, v: string, signal: AbortSignal) {
     const response = await this.get('/maps/gallery', {
-      name, id, v, ...(index >= 0 ? { index } : {}), ...(thumb ? { size: 'thumb' } : {}),
+      name, ...(id ? { id } : {}), v, ...(index >= 0 ? { index } : {}), ...(thumb ? { size: 'thumb' } : {}),
     }, signal);
     if (response.status === 204 || response.status === 404) return null;
     if (!response.ok) throw new Error('工坊图片暂不可用');
@@ -2655,6 +2697,40 @@ class ApiService {
 
   async getMapCleanupConfig(): Promise<MapCleanupConfig> {
     const response = await this.post('/maps/cleanup/config');
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async getMapCloudSyncConfig(): Promise<MapCloudSyncConfig> {
+    const response = await this.get('/maps/cloud-sync/config');
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async setMapCloudSyncConfig(config: { enabled: boolean; url: string; path: string; username: string; password?: string }): Promise<MapCloudSyncConfig> {
+    const response = await this.postJson('/maps/cloud-sync/config/update', config);
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async testMapCloudSyncConnection(): Promise<void> {
+    const response = await this.post('/maps/cloud-sync/test');
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+  }
+
+  async previewMapCloudSync(): Promise<MapCloudSyncPreview> {
+    const response = await this.post('/maps/cloud-sync/preview');
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+    return response.json();
+  }
+
+  async runMapCloudSync(configKey: string): Promise<void> {
+    const response = await this.postJson('/maps/cloud-sync/run', { config_key: configKey });
+    if (!response.ok) throw new Error(await this.readErrorMessage(response));
+  }
+
+  async getMapCloudSyncStatus(): Promise<MapCloudSyncStatus> {
+    const response = await this.get('/maps/cloud-sync/status');
     if (!response.ok) throw new Error(await this.readErrorMessage(response));
     return response.json();
   }

@@ -1,8 +1,24 @@
 # 地图分组、进度和工坊图库
 
+## 资源站受限视图
+
+可选的 `/api/share/` 分支要求在 Manager 数据目录单独配置 `share-hidden.json`，内容为 VPK 文件名匹配模式数组，忽略大小写，显式 `[]` 表示不再额外隐藏。文件缺失或格式错误返回 503。此配置与资源站分发服务的 `SHARE_HIDDEN_FILES` 保持一致，不能替代原有同步白名单。
+
+匿名 `GET /api/share/maps?library=v1` 在公开清单中过滤隐藏和缺失文件后再分组，附带文件名、大小和 `library` 展示字段。`maps/:id/detail` 返回逐关信息和缓存工坊详情，`maps/:id/thumbnail`、`maps/:id/preview` 读取图片，`maps/progress` 和 `server/status` 复用公开轮询缓存。反代只开放这六类 GET 路径。原 `/api/public/` 同步参数、快照和删除清单不变。
+
 点击工坊图片使用 `WorkshopLightbox.vue` 在抽屉之上查看原图。点击图片左右两侧、方向键或滑动可循环翻页；放大后可拖动，用两侧按钮继续切换。关闭后保留所选图片。与资源站复用同一组件，图片仍通过本项目的鉴权接口请求。
 
 地图管理默认展开战役分组，按文件保留选择、锁定和管理权限。打开详情可以查看章节、游玩记录、工坊信息与截图。上传、下载任务和同步保护沿用原接口。当前页的摘要与实时地图在可见时按 15 秒周期刷新，切回前台立即读取；`/maps/summary` 的 `play_progress_available` 区分无记录和数据读取失败。
+
+## 手动上传的地图与封面
+
+Next 管理端 `/maps/library` 和 Share `/api/share/maps` 使用后台索引识别本地分卷和纯配乐包。分卷按完整 mission 文件集合和互不重复的 BSP 归组。配乐包需在 `addoninfo.txt` 描述开头明确指向唯一战役。关系包含 `map_id`。同名歧义或重复 BSP 时保持独立。原同步和删除清单沿用原关系。
+
+后台先查 VPK 根目录 `addonimage.jpg/jpeg/png`，再查备用拼法 `addoninfo.jpg/jpeg/png`，然后尝试 `addonimage.vtf`。可游玩的 VPK 若只有一套可识别的加载画面，会先尝试宽屏版，再尝试普通版。只解析 `materials/vgui/loadingscreen_*.vmt` 的 `$basetexture` 或同名 `.vtf`，纹理必须来自同一个 VPK，不读其他包、文件系统或网络。候选有歧义时不会随机取图。
+
+图片和材质条目先校验 VPK CRC。VTF 支持 7.x 的单帧二维纹理，包括 DXT1/3/5 和常见 RGB/BGR(A) 格式；不支持的纹理或读图失败会继续回退。有效图片转成最大 512×288 的 JPEG，缓存于 `data/map-library/covers/`。没有独立封面的主卷仍可复用同组可见分卷上的图片。外层压缩包图片不作为图源。旧地图索引会在后台自动升级，不必重新上传地图。
+
+本地封面的展示条目包含 `local_cover`、`preview_url` 和 `thumbnail_version`。管理端通过鉴权后的 `/maps/gallery?name=Map.vpk` 读取。Share 使用可见地图的 `thumbnail` 或 `preview` 路径。两个路径都读同一份处理后的封面。带 `index` 的本地图请求返回 404。后台每轮轮询间隔 45 秒，索引完成后重新加载地图页即可看到封面。
 
 ## 同步清单与分组
 
@@ -14,6 +30,48 @@
 - `GET /api/public/maps/:id/detail` 读取已缓存详情。`/thumbnail` 取缩略图，`/preview` 取原图；不带 `index` 取封面。只允许当前公开文件，缺少图片返回 404。`thumbnail_version` 可用作缓存版本。
 - `GET /maps/library` 需要 Manager 鉴权，供管理页及分发服务读取文件名、标题、章节、依赖、封面版本和摘要。关联自动识别，管理员可从详情右上角刷新工坊数据（`POST /maps/library/refresh`）。在“文件与依赖”中点击主图或关联分卷即可切换详情。展示分组不会授权删除关联文件，机器人操作继续使用独立的依赖核验、保护及锁定检查。
 - 服务恢复地图任务后启动两个独立的后台循环，每 45 秒检查清单，退出时随服务上下文取消。哈希循环一次只读一个普通 VPK，校验读取前后的文件身份、时间和字节数；按文件名、大小及修改时间复用 `data/map-library/` 的摘要。缺失摘要表示尚未完成校验。图库循环先补元数据，再补封面和预览；加载慢不阻塞哈希循环。
+
+## 公开游玩进度与实时状态
+
+在所选 Next 的基地址上分别发起以下两个匿名 GET 请求，无需 Manager Token 或同步协议参数。建议页面可见时每 15 秒并行刷新，隐藏时暂停，切换服务器时清空旧状态并丢弃迟到的响应。两个接口各自缓存成功响应 10 秒，合并同时到达的请求；白名单版本变化后重新读取。时间均为 UTC。它们不修改地图同步快照，也不需要重新扫描客户端 VPK 或校验哈希。
+
+### GET /api/public/maps/progress
+
+当前服务器的历史进度，按公开清单 `maps[].id` 匹配，不用文件名、标题或工坊 ID 猜测。响应示例：
+
+```json
+{
+  "generated_at": "2026-12-12T12:00:00Z",
+  "play_progress_available": true,
+  "maps": [{
+    "id": "forest",
+    "play_progress_available": true,
+    "play_progress": [{
+      "first_map": "forest_1", "status": "interrupted", "current_chapter": "forest_3",
+      "completed_chapters": 2, "total_chapters": 5,
+      "best_chapter": 4, "best_completed_chapters": 3,
+      "last_played_at": "2026-12-12T11:50:00Z", "last_completed_at": null
+    }]
+  }]
+}
+```
+
+- 服务器需有 `clist` 进度库。顶层或单项 `play_progress_available=false` 表示不可用或不适用，不能判定为未游玩。两者均为 `true` 且数组为空才表示该文件暂无记录。无章节的依赖包不显示进度，按清单 `library.group_id` 在主图上展示即可。
+- 每场战役按 `first_map` 区分。`status` 是最近一轮记录（`playing`、`interrupted`、`skipped`、`completed`），不代表现在有人。`best_chapter` 是历史最远关卡，`best_completed_chapters` 是对应轮次已完成数；`last_completed_at` 非空表示历史通关，后续中断不抹掉通关记录。
+
+### GET /api/public/server/status
+
+```json
+{
+  "generated_at": "2026-12-12T12:00:00Z", "online": true,
+  "players": 2, "max_players": 8, "map": "forest_3", "map_id": "forest",
+  "map_title": "森林", "campaign_first_map": "forest_1", "chapter": 3, "chapter_count": 5
+}
+```
+
+- `players` 只统计真人。只有 `online` 且 `players > 0`，并且 `map_id` 匹配当前地图时，才给地图标注“正在游玩”。同一文件内有多个战役时按 `campaign_first_map` 对应上面的 `first_map`。关卡从 1 开始，0 表示未知。官方战役返回章节信息但 `map_id` 为空。未公开或归属不唯一的地图不返回地图标识和关卡详情。
+- 需要配置游戏服 RCON。状态查询失败或返回内容不完整时为 HTTP 503，不能据此断定空服。两路请求独立处理，任一路失败都不应阻塞地图列表、下载或另一路刷新。不要对外开放管理接口替代公开接口。
+- 部署后逐个服务器从公网验证两条路径返回 JSON，反向代理不能只放行原有地图清单 URL。浏览器静态站点可用同源代理，桌面客户端直接按所选服务器基地址请求。
 
 ## 图库与工坊元数据
 

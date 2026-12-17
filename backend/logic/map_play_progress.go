@@ -10,7 +10,6 @@ import (
 	"time"
 
 	_ "github.com/glebarez/go-sqlite"
-	"l4d2-manager-next/consts"
 )
 
 type MapPlayEvent struct {
@@ -58,7 +57,7 @@ func LoadMapPlayProgress(firstMaps []string, history bool) (map[string]MapPlayPr
 	if len(firstMaps) == 0 {
 		return output, nil
 	}
-	path, err := filepath.Abs(filepath.Join(consts.AddonsBasePath, "sourcemod", "data", "sqlite", "clist_progress.sq3"))
+	path, err := filepath.Abs(MapProgressSourcePath())
 	if err != nil {
 		return nil, err
 	}

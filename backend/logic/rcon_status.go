@@ -33,6 +33,15 @@ type Status struct {
 }
 
 func ParseStatus(statusText string) *Status {
+	return parseStatus(statusText, true)
+}
+
+// ParseStatusSummary skips player identities and GeoIP lookups for public polling.
+func ParseStatusSummary(statusText string) *Status {
+	return parseStatus(statusText, false)
+}
+
+func parseStatus(statusText string, includeUsers bool) *Status {
 	status := &Status{}
 	lines := strings.Split(statusText, "\n")
 
@@ -59,7 +68,7 @@ func ParseStatus(statusText string) *Status {
 			}
 		}
 
-		if strings.HasPrefix(line, "# ") && !strings.Contains(line, "userid name") && !strings.Contains(line, "end") {
+		if includeUsers && strings.HasPrefix(line, "# ") && !strings.Contains(line, "userid name") && !strings.Contains(line, "end") {
 			user := ParseUser(line)
 			if user != nil {
 				status.Users = append(status.Users, *user)

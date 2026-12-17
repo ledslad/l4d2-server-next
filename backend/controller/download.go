@@ -601,6 +601,7 @@ func (dt *downloadTask) downloadAttempt(taskContext context.Context, partial *do
 	}
 	dt.saveSuccessfulInstall(processedFiles)
 	dt.markCompleted()
+	logic.RequestMapCloudSync()
 	if dt.workshopMeta != nil {
 		go logic.RefreshInstalledDependencies(dt.workshopMeta.WorkshopID)
 	}

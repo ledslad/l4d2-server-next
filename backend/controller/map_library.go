@@ -31,6 +31,12 @@ func mapLibraryRows(items []map[string]any, manager bool) []logic.LibraryEntry {
 	return rows
 }
 
+func displayMapLibraryRows(items []map[string]any, manager bool) []logic.LibraryEntry {
+	rows := mapLibraryRows(items, manager)
+	logic.GroupLocalMapLibrary(rows)
+	return rows
+}
+
 func ManagerMapLibrary(c *gin.Context) {
 	items, err := servicePublicMaps("")
 	if err != nil {
@@ -38,7 +44,7 @@ func ManagerMapLibrary(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "private, no-store")
-	c.JSON(http.StatusOK, gin.H{"maps": mapLibraryRows(items, true)})
+	c.JSON(http.StatusOK, gin.H{"maps": displayMapLibraryRows(items, true)})
 }
 
 func libraryItem(c *gin.Context) (logic.LibraryEntry, bool) {
@@ -54,7 +60,12 @@ func libraryItem(c *gin.Context) (logic.LibraryEntry, bool) {
 		c.Status(http.StatusServiceUnavailable)
 		return logic.LibraryEntry{}, false
 	}
-	for _, row := range mapLibraryRows(items, false) {
+	rows := displayMapLibraryRows(shareVisibleItems(c, items), false)
+	if policy.Revision != logic.GetMapSyncPolicy().Revision {
+		c.Status(http.StatusServiceUnavailable)
+		return logic.LibraryEntry{}, false
+	}
+	for _, row := range rows {
 		if row.ID == c.Param("id") && row.Size > 0 {
 			return row, true
 		}
@@ -91,7 +102,7 @@ func PublicMapPicture(c *gin.Context) {
 	}
 	policy := logic.GetMapSyncPolicy()
 	for _, name := range names {
-		if strings.TrimSuffix(name, filepath.Ext(name)) != c.Param("id") {
+		if strings.TrimSuffix(name, filepath.Ext(name)) != c.Param("id") || !shareVisible(c, name) {
 			continue
 		}
 		candidate, _, err := mapSyncCandidateFor(name)
@@ -99,8 +110,17 @@ func PublicMapPicture(c *gin.Context) {
 			c.Status(http.StatusServiceUnavailable)
 			return
 		}
-		if candidate.WorkshopID == "" || (policy.Enabled && policy.Entries[name] != candidate.EntryID) {
+		if candidate.EntryID == "" || (policy.Enabled && policy.Entries[name] != candidate.EntryID) {
 			break
+		}
+		if candidate.WorkshopID == "" {
+			if index != -1 {
+				break
+			}
+			if entry, ok := libraryItem(c); ok {
+				serveLocalMapCover(c, entry.LocalCover, "public")
+			}
+			return
 		}
 		serveLibraryPicture(c, candidate.WorkshopID, index, strings.HasSuffix(c.FullPath(), "/thumbnail"))
 		return

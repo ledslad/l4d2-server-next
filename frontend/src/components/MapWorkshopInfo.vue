@@ -11,6 +11,7 @@
     title?: string;
     workshop?: MapWorkshopMeta | null;
     previewFailed?: boolean;
+    localCoverVersion?: string;
     loading?: boolean;
     disabled?: boolean;
     detailed?: boolean;
@@ -21,7 +22,7 @@
   const selected = ref(-1);
   const enlarged = ref(false);
   const id = computed(() => props.workshop?.workshop_id || '');
-  const version = computed(() => gallery.value?.updated_at || props.workshop?.time_updated || props.workshop?.downloaded_at || '');
+  const version = computed(() => gallery.value?.updated_at || props.workshop?.time_updated || props.workshop?.downloaded_at || props.localCoverVersion || '');
   const screenshots = computed(() => (gallery.value?.previews || []).flatMap((p, i) =>
     p.type === 'image' && (p.url || p.thumb) ? [i] : []));
   watch(() => [props.name, id.value, props.detailed], async (_, __, cleanup) => {
@@ -70,7 +71,7 @@
   <button v-if="!detailed" class="map-main" type="button" :disabled="disabled"
     :aria-label="`查看 ${displayTitle} 详情`" @click="emit('details')">
     <span class="map-preview">
-      <MapGalleryImage v-if="id" :name="name" :id="id" :version="version" :fallback="previewURL" />
+      <MapGalleryImage v-if="id || localCoverVersion" :name="name" :id="id" :local-cover="!!localCoverVersion" :version="version" :fallback="previewURL" />
       <span v-else>VPK</span>
     </span>
     <span class="map-copy">
@@ -84,9 +85,9 @@
   </button>
   <div v-else class="workshop-detail">
     <section class="detail-summary">
-      <div v-if="id">
+      <div v-if="id || localCoverVersion">
         <button class="detail-preview" type="button" aria-label="放大图片" @click="enlarged = true">
-          <MapGalleryImage :name="name" :id="id" :index="selected" :version="version" :fallback="selected < 0 ? previewURL : ''" />
+          <MapGalleryImage :name="name" :id="id" :local-cover="!!localCoverVersion" :index="selected" :version="version" :fallback="selected < 0 ? previewURL : ''" />
           <ExpandAltOutlined />
         </button>
         <div v-if="screenshots.length" ref="filmstrip" class="filmstrip">

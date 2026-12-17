@@ -83,13 +83,18 @@ func galleryThumbnail(data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	scale := min(1.0, 512.0/float64(cfg.Width), 288.0/float64(cfg.Height))
-	w := max(1, int(math.Round(float64(cfg.Width)*scale)))
-	h := max(1, int(math.Round(float64(cfg.Height)*scale)))
+	return encodeGalleryThumbnail(src)
+}
+
+func encodeGalleryThumbnail(src image.Image) ([]byte, error) {
+	size := src.Bounds().Size()
+	scale := min(1.0, 512.0/float64(size.X), 288.0/float64(size.Y))
+	w := max(1, int(math.Round(float64(size.X)*scale)))
+	h := max(1, int(math.Round(float64(size.Y)*scale)))
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
 	var b bytes.Buffer
-	err = jpeg.Encode(&b, dst, &jpeg.Options{Quality: 82})
+	err := jpeg.Encode(&b, dst, &jpeg.Options{Quality: 82})
 	return b.Bytes(), err
 }
 

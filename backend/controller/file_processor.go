@@ -2,8 +2,10 @@ package controller
 
 import (
 	"archive/zip"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"l4d2-manager-next/consts"
 	"l4d2-manager-next/logic"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/axgle/mahonia"
 	"github.com/bodgit/sevenzip"
@@ -200,6 +203,34 @@ func readMapFileSignature(filePath string) (string, error) {
 	return string(header[:n]), nil
 }
 
+// decodeMapZIPName resolves an entry name before applying the usual VPK filename rules.
+func decodeMapZIPName(f *zip.File) string {
+	if f.Flags&(1<<11) != 0 && utf8.ValidString(f.Name) {
+		return f.Name
+	}
+	// Info-ZIP Unicode Path (0x7075) stores a version byte, the CRC-32
+	// of the raw name, then the UTF-8 path.
+	for extra := f.Extra; len(extra) >= 4; {
+		id := binary.LittleEndian.Uint16(extra)
+		size := int(binary.LittleEndian.Uint16(extra[2:]))
+		extra = extra[4:]
+		if size > len(extra) {
+			break
+		}
+		field := extra[:size]
+		extra = extra[size:]
+		if id == 0x7075 && len(field) > 5 && field[0] == 1 &&
+			binary.LittleEndian.Uint32(field[1:5]) == crc32.ChecksumIEEE([]byte(f.Name)) && utf8.Valid(field[5:]) {
+			return string(field[5:])
+		}
+	}
+	// Some ZIP writers store UTF-8 names and leave bit 11 unset.
+	if utf8.ValidString(f.Name) {
+		return f.Name
+	}
+	return chineseDecoder.ConvertString(f.Name)
+}
+
 func (batch *mapImportBatch) installZip(zipPath string) ([]string, error) {
 	// 打开zip文件
 	reader, err := zip.OpenReader(zipPath)
@@ -212,10 +243,7 @@ func (batch *mapImportBatch) installZip(zipPath string) ([]string, error) {
 
 	// 解压vpk文件
 	for _, f := range reader.File {
-		name := f.Name
-		if f.NonUTF8 {
-			name = chineseDecoder.ConvertString(f.Name)
-		}
+		name := decodeMapZIPName(f)
 		if !f.FileInfo().IsDir() && vpkReg.MatchString(name) {
 			tempPath, cleanup, err := createVPKProcessingTempFile("entry.vpk")
 			if err != nil {

@@ -17,6 +17,10 @@ import (
 
 var mapProgressSummaryMu sync.Mutex
 
+func MapProgressSourcePath() string {
+	return filepath.Join(consts.AddonsBasePath, "sourcemod", "data", "sqlite", "clist_progress.sq3")
+}
+
 type mapRunAggregate struct {
 	Furthest int             `json:"furthest"`
 	Entered  map[string]bool `json:"entered"`
@@ -38,7 +42,7 @@ func LoadMapCampaignProgress(campaigns []MapCampaignKey, history bool) (map[stri
 	if len(campaigns) == 0 {
 		return output, nil
 	}
-	sourcePath, err := filepath.Abs(filepath.Join(consts.AddonsBasePath, "sourcemod", "data", "sqlite", "clist_progress.sq3"))
+	sourcePath, err := filepath.Abs(MapProgressSourcePath())
 	if err != nil {
 		return nil, err
 	}

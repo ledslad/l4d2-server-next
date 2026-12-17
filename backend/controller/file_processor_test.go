@@ -22,6 +22,59 @@ import (
 	"github.com/nwaples/rardecode/v2"
 )
 
+func TestProcessZIPFilenameEncodings(t *testing.T) {
+	const sample = "盐井地狱公园-1.vpk"
+	const legacy = "\xb5\xd8\xcd\xbc.vpk" // GBK: 地图.vpk
+	for _, tc := range []struct {
+		name, raw, want string
+		nonUTF8         bool
+		extra           []byte
+	}{
+		{name: "flagged UTF-8", raw: sample, want: sample},
+		{name: "unflagged UTF-8", raw: sample, want: sample, nonUTF8: true},
+		{name: "user ZIP header layout", raw: sample, want: sample, nonUTF8: true, extra: testZIPUnicodePath(sample, sample)},
+		{name: "Unicode path overrides legacy name", raw: "legacy.vpk", want: sample, nonUTF8: true, extra: testZIPUnicodePath("legacy.vpk", "nested/"+sample)},
+		{name: "Unicode path with invalid CRC", raw: sample, want: sample, nonUTF8: true, extra: testZIPUnicodePath("other.vpk", "wrong.vpk")},
+		{name: "truncated extra field", raw: sample, want: sample, nonUTF8: true, extra: []byte{0x75, 0x70, 0xff, 0xff, 1}},
+		{name: "legacy GBK", raw: legacy, want: "地图.vpk", nonUTF8: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, addons := setupArchiveProcessingPaths(t)
+			var buf bytes.Buffer
+			writer := zip.NewWriter(&buf)
+			entry, err := writer.CreateHeader(&zip.FileHeader{
+				Name: tc.raw, NonUTF8: tc.nonUTF8, Extra: tc.extra,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := archivePayload()
+			if _, err := entry.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			got, err := ProcessFile(writeTestArchive(t, root, "map.zip", buf.Bytes()))
+			if err != nil || !slices.Equal(got, []string{tc.want}) {
+				t.Fatalf("imported names = %q, error = %v, want %q", got, err, tc.want)
+			}
+			content, err := os.ReadFile(filepath.Join(addons, tc.want))
+			if err != nil || !bytes.Equal(content, payload) {
+				t.Fatalf("imported VPK bytes differ, error = %v", err)
+			}
+		})
+	}
+}
+
+func testZIPUnicodePath(raw, name string) []byte {
+	extra := binary.LittleEndian.AppendUint16(nil, 0x7075)
+	extra = binary.LittleEndian.AppendUint16(extra, uint16(5+len(name)))
+	extra = append(extra, 1)
+	extra = binary.LittleEndian.AppendUint32(extra, crc32.ChecksumIEEE([]byte(raw)))
+	return append(extra, name...)
+}
+
 func TestProcessArchiveExtractsOnlyVPKs(t *testing.T) {
 	for _, name := range []string{"rar4-stored.rar", "rar5-stored.rar", "rar4-normal.rar", "rar5-normal.rar", "rar4-solid.rar", "rar5-solid.rar", "rar5-modern-normal.rar", "rar5-modern-solid.rar", "normal.7z", "normal.zip"} {
 		t.Run(name, func(t *testing.T) {

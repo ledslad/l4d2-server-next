@@ -474,7 +474,7 @@ func RecordInstalledMapsLocked(names []string, meta *WorkshopMeta, publish func(
 		record.UploadedAt = &now
 		journal.After.Maps[name] = record
 	}
-	return commitMapLifecycleJournalLocked(journal, func() error {
+	err = commitMapLifecycleJournalLocked(journal, func() error {
 		if meta != nil {
 			for _, name := range names {
 				if err := SaveWorkshopMetaForVPK(filepath.Join(consts.AddonsBasePath, name), *meta); err != nil {
@@ -487,6 +487,10 @@ func RecordInstalledMapsLocked(names []string, meta *WorkshopMeta, publish func(
 		}
 		return publish()
 	})
+	if err == nil {
+		RequestMapCloudSync()
+	}
+	return err
 }
 
 func RenameMapLifecycleLocked(oldName, newName string, publish func() error) error {
@@ -530,7 +534,7 @@ func RenameMapLifecycleLocked(oldName, newName string, publish func() error) err
 	record.Revision = uuid.NewString()
 	journal.After.Maps[newName] = record
 	delete(journal.After.Maps, oldName)
-	return commitMapLifecycleJournalLocked(journal, func() error {
+	err = commitMapLifecycleJournalLocked(journal, func() error {
 		// Keep both names protected until the physical rename is published.
 		prepared := cloneMapLifecycleStore(journal.After)
 		prepared.Maps[oldName] = store.Maps[oldName]
@@ -547,6 +551,10 @@ func RenameMapLifecycleLocked(oldName, newName string, publish func() error) err
 		}
 		return writeMapLifecycleJSON(mapLifecyclePath(), journal.After)
 	})
+	if err == nil {
+		RequestMapCloudSync()
+	}
+	return err
 }
 
 // Content maintenance preserves upload time, identity and lock. A crash between
@@ -760,6 +768,7 @@ func deleteMapLifecycleNamesLocked(names []string, revisions map[string]string, 
 			continue
 		}
 		result.Deleted = append(result.Deleted, name)
+		RequestMapCloudSync()
 		if _, err := os.Lstat(mapLifecycleJournalPath()); !os.IsNotExist(err) {
 			result.PendingCleanup = append(result.PendingCleanup, name)
 		}

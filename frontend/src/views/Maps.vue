@@ -28,6 +28,7 @@
   import { displayAuthor, getWorkshopPreviewURL, getWorkshopSteamURL } from '../utils/mapWorkshop';
   import MapDownloadPanel from '../components/MapDownloadPanel.vue';
   import MapSyncProtection from '../components/MapSyncProtection.vue';
+  import MapCloudSync from '../components/MapCloudSync.vue';
   import MapPlayRecord from '../components/MapPlayRecord.vue';
   import { useCurrentMapProgress } from '../utils/useCurrentMapProgress';
   import { message, Modal } from 'ant-design-vue';
@@ -88,6 +89,9 @@
   const viewActive = ref(true);
   const mapPackages = ref<Record<string, MapPackageRelations>>({});
   const libraryRows = ref<LibraryRow[]>([]);
+  const localCoverVersions = computed(() => Object.fromEntries(libraryRows.value.flatMap(row =>
+    row.library.local_cover && row.library.thumbnail_version ? [[row.name, row.library.thumbnail_version]] : []
+  )) as Record<string, string>);
   const detailRow = computed(() => libraryRows.value.find(row => row.name === detailMapName.value));
   const libraryBusy = ref(false);
   const galleryRevision = ref(0);
@@ -131,7 +135,10 @@
       if (request.signal.aborted) return;
       const byId = new Map(rows.map(row => [row.id, row]));
       const items: Record<string, MapPackageRelations> = Object.create(null);
-      for (const row of rows) items[row.name] = { has_chapters: !!row.library.chapter_count };
+      for (const row of rows) {
+        const localDependency = !row.workshop_id && row.library.role === 'dependency';
+        items[row.name] = { has_chapters: !localDependency && !!row.library.chapter_count, local_dependency: localDependency };
+      }
       for (const row of rows) {
         const main = byId.get(row.library.group_id);
         if (row.library.role !== 'dependency' || !main || main === row) continue;
@@ -726,7 +733,7 @@
             <MapLibraryGroup v-for="group in currentGroups" :key="group[0].name" :group="group"
               :summaries="mapSummaries" :packages="mapPackages" :loading="mapSummaryLoading" :current-game="currentGame"
               :folded="folded.has(group[0].name)" :selected="selected" :failed-previews="failedPreviewURLs"
-              :can-open="canOpenMapDetail" :has-warnings="hasMapInspectionWarnings"
+              :can-open="canOpenMapDetail" :has-warnings="hasMapInspectionWarnings" :local-covers="localCoverVersions"
               @fold="toggleGroup(group[0].name)" @select="toggleSelection([$event])" @details="openMapDetail" @image-error="markPreviewFailed">
               <template #actions="{ record, single }">
                 <MapFileActions :file="record" :single="single" :admin="isAdmin" :available="canOpenMapDetail(record.name)"
@@ -930,6 +937,7 @@
                   :name="detailMapName"
                   :title="detailCampaignTitle || getMapSummaryTitle(detailMapName)"
                   :workshop="detailWorkshop"
+                  :local-cover-version="localCoverVersions[detailMapName]"
                   :size="detailFile && fileSize(detailFile)"
                   :preview-failed="isPreviewFailed(detailWorkshop)"
                   @image-error="markPreviewFailed"
@@ -1066,6 +1074,9 @@
       </a-tab-pane>
       <a-tab-pane v-if="isAdmin" key="sync-allowlist" tab="同步保护">
         <MapSyncProtection />
+      </a-tab-pane>
+      <a-tab-pane v-if="isAdmin" key="cloud-sync" tab="云同步">
+        <MapCloudSync :active="activeTab === 'cloud-sync'" />
       </a-tab-pane>
     </a-tabs>
   </div>

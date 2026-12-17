@@ -24,6 +24,21 @@ func GetMapGallery(c *gin.Context) {
 		c.Status(http.StatusBadRequest)
 		return
 	}
+	if c.Query("id") == "" && c.Query("kind") != "detail" && !c.Request.URL.Query().Has("index") {
+		items, err := servicePublicMaps("")
+		if err != nil {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		for _, entry := range displayMapLibraryRows(items, false) {
+			if entry.Name == name {
+				serveLocalMapCover(c, entry.LocalCover, "private")
+				return
+			}
+		}
+		c.Status(http.StatusNotFound)
+		return
+	}
 	meta := loadMapWorkshopMeta(name)
 	if meta == nil || meta.WorkshopID != c.Query("id") {
 		c.Status(http.StatusNotFound)
@@ -61,6 +76,20 @@ func GetMapGallery(c *gin.Context) {
 	c.Header("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(data)))
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Type", "application/json; charset=utf-8")
+	http.ServeContent(c.Writer, c.Request, "", time.Time{}, bytes.NewReader(data))
+}
+
+// The caller has verified that the VPK is visible in this map library.
+func serveLocalMapCover(c *gin.Context, digest, scope string) {
+	data, err := logic.ReadCachedLocalMapCover(digest)
+	if err != nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.Header("Cache-Control", scope+", max-age=300")
+	c.Header("Content-Type", "image/jpeg")
+	c.Header("ETag", fmt.Sprintf(`"%s"`, digest))
+	c.Header("X-Content-Type-Options", "nosniff")
 	http.ServeContent(c.Writer, c.Request, "", time.Time{}, bytes.NewReader(data))
 }
 
