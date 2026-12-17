@@ -8,7 +8,7 @@
 #include <clientprefs>
 #include <l4d2_ems_hud>
 
-#define PLUGIN_VERSION "1.1.0"
+#define PLUGIN_VERSION "1.1.2"
 #define CVAR_FLAGS FCVAR_NOTIFY
 
 #define IsValidClient(%1)		(1 <= %1 <= MaxClients && IsClientInGame(%1))
@@ -104,7 +104,7 @@ public Plugin myinfo =
 	name = "击中反馈",
 	author = "TsukasaSato",
 	description = "自定义击中和击杀的图标、声音、时长",
-	version = "PLUGIN_VERSION"
+	version = PLUGIN_VERSION
 }
 
 public void OnPluginStart()
@@ -144,7 +144,7 @@ public void OnPluginStart()
 	g_kill = CreateConVar("sm_kill_infected_enable", "1", "是否开启感染者击杀反馈声音(0-关, 1-开 建议开启)", CVAR_FLAGS);
 	g_melee = CreateConVar("sm_hitsound_melee_enable", "1", "是否开启近战反馈(0-关, 1-开 建议开启)", CVAR_FLAGS);
 	
-	g_hReport = CreateConVar("sm_hitsound_death_report_enable", "1", "是否开启单人模式仿COD的击杀播报(0-关, 1-开)", CVAR_FLAGS);
+	g_hReport = CreateConVar("sm_hitsound_death_report_enable", "0", "是否开启单人模式仿COD的击杀播报(0-关, 1-开)", CVAR_FLAGS);
 	g_hReportLine = CreateConVar("sm_hitsound_death_report_line", "5", "设置单人模式仿COD的击杀播报显示多少行. 0=禁用(最多5行).", CVAR_FLAGS);
 	g_hReportTime = CreateConVar("sm_hitsound_death_report_time", "5", "设置多少秒后删除击杀播报首行(最低5秒).", CVAR_FLAGS);
 	
@@ -759,8 +759,12 @@ public Action Event_InfectedDeath(Handle event, const char[] name, bool dontBroa
 
 public void OnMapStart()
 {
-	GetCvars();
 	EnableHUD();
+}
+
+public void OnConfigsExecuted()
+{
+	GetCvars();
 }
 
 

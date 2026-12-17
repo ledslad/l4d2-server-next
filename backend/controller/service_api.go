@@ -623,11 +623,24 @@ func ServicePublicMaps(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if c.Query("library") == "v1" {
+	withLibrary := c.Query("library") == "v1"
+	withDisplay := c.Query("display_library") == "v1"
+	if withLibrary || withDisplay {
 		items := snapshot["maps"].([]map[string]any)
 		library := mapLibraryRows(snapshot["library_inputs"].([]map[string]any), false)
-		for i, item := range items {
-			item["library"] = library[i].Library
+		if withLibrary {
+			// Preserve the sync grouping before applying local display relationships.
+			for i, item := range items {
+				item["library"] = library[i].Library
+			}
+		}
+		if withDisplay {
+			logic.GroupLocalMapLibrary(library)
+			for i, item := range items {
+				display := library[i].Library
+				display.SHA256 = ""
+				item["display_library"] = display
+			}
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{

@@ -20,9 +20,13 @@ Next 管理端 `/maps/library` 和 Share `/api/share/maps` 使用后台索引识
 
 本地封面的展示条目包含 `local_cover`、`preview_url` 和 `thumbnail_version`。管理端通过鉴权后的 `/maps/gallery?name=Map.vpk` 读取。Share 使用可见地图的 `thumbnail` 或 `preview` 路径。两个路径都读同一份处理后的封面。带 `index` 的本地图请求返回 404。后台每轮轮询间隔 45 秒，索引完成后重新加载地图页即可看到封面。
 
+缺图的分卷和配乐包优先借用同组主卷的图片，主卷无图时使用可见分卷的图片。已有封面的文件保留自己的图片。配乐包不向其他文件提供封面。
+
 ## 同步清单与分组
 
 `GET /api/public/maps` 继续支持旧客户端的 `sync_mode=allowlist-v1&sync_protection=v1`。原有五个字段、删除清单 `/api/public/maps/deleted`、白名单和同步保护的升级要求不变。新版在相同请求上追加 `library=v1`，每项才有 `library`；展示信息和后台生成的 SHA-256 不参与旧 `snapshot_id` 计算。仅更新图片、作者或展示分组不会产生删除记录。
+
+客户端可独立追加 `display_library=v1`，也可同时请求 `library=v1&display_library=v1`。每项的 `display_library` 只使用当前公开清单内的文件，包含本地分卷和配乐包的 `group_id`、`role`、`dependencies`、`dependency_of`，以及可用的 `local_cover`、`preview_url` 和 `thumbnail_version`。本地关联按引用中的 `map_id` 匹配。此字段仅供展示，不含文件摘要。下载分组与文件校验继续使用原 `library`，删除清单和快照计算不变。旧服务端未返回 `display_library` 时可用 `library` 展示。
 
 - `group_id` 是当前清单中的主图 ID，不是 Share 文件名。`role` 为 `main`、`dependency`、`single` 或 `shared`。在已过滤的清单内按工坊 ID 和依赖关系归组；独立战役不互相合并，共享资源单独列出。分卷标题只提取 `part` 和 `part_total`，不靠标题合并。
 - 删除前，在同一把地图生命周期锁下为本批次保存分组快照。主图先移除时，仍在原安装中的依赖可沿用当时的关系，重新安装不会继承。`GET /api/public/maps/deleted` 保留原同步参数，追加 `library=v1` 后才按记录返回可选的 `library`，仅含 `group_id`、`group_title`、`group_workshop_id`、`role`、`part`、`part_total`、`title` 和 `group_size`。仅用于 LytVPK 同步概览展示，不新增已删除入口，不按组扩大清理范围。

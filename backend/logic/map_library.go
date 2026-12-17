@@ -306,6 +306,11 @@ func GroupLibrary(rows []LibraryEntry, required map[string][]string) {
 		m.Dependencies, m.DependencyOf = nil, nil
 		m.Part, m.PartTotal = 0, 0
 		if match := libraryPart.FindStringSubmatch(strings.TrimSpace(m.Title)); match != nil {
+			// Local uploads often receive a duplicate-name suffix such as
+			// "Campaign (2)" for a soundtrack. It is not a volume number.
+			if r.WorkshopID == "" && strings.HasPrefix(match[0], "(") && match[2] == "" {
+				continue
+			}
 			m.Part, _ = strconv.Atoi(match[1])
 			m.PartTotal, _ = strconv.Atoi(match[2])
 		}

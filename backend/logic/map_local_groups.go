@@ -243,7 +243,8 @@ func readLocalMapFacts(name string, st os.FileInfo) (*localMapFacts, error) {
 	return &facts, nil
 }
 
-// Use a visible sibling cover when the lead volume has no image of its own.
+// Only visible volumes may supply artwork. Music can inherit it, but it
+// must never supply a soundtrack cover as the campaign's own artwork.
 func attachLocalMapCovers(rows []LibraryEntry, facts map[int]localMapFacts) {
 	covers := make(map[string]int)
 	for i, row := range rows {
@@ -255,14 +256,19 @@ func attachLocalMapCovers(rows []LibraryEntry, facts map[int]localMapFacts) {
 			covers[row.Library.GroupID] = i
 		}
 	}
+	for i, row := range rows {
+		if row.Library.Role == "main" && facts[i].Cover != "" {
+			covers[row.ID] = i
+		}
+	}
 	for i := range rows {
 		row := &rows[i]
 		if row.WorkshopID != "" || row.Library.Preview != "" {
 			continue
 		}
 		cover := facts[i].Cover
-		if cover == "" && row.Library.Role == "main" {
-			if sibling, ok := covers[row.ID]; ok {
+		if cover == "" && (row.Library.Role == "main" || row.Library.Role == "dependency") {
+			if sibling, ok := covers[row.Library.GroupID]; ok {
 				cover = facts[sibling].Cover
 			}
 		}
